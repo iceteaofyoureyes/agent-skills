@@ -115,6 +115,7 @@ See [Installation](docs/en/INSTALLATION.md) for exact capability-specific requir
 - Tester: [Manual Test overview](docs/en/TEST_KIT_MANUAL.md) · [Tiếng Việt](docs/vi/TEST_KIT_QUICKSTART.md)
 - Automation / Execution: [Automation](docs/en/TEST_AUTOMATION_V1.md) · [Execution & Retest](docs/en/TEST_EXECUTION_VNEXT.md)
 - Project Owner / Tech Lead: [Project Foundation](docs/en/PROJECT_FOUNDATION.md)
+- Lead running cheaper worker agents in Orca: [multi-agent-orchestrator](multi-agent-orchestrator/README.md) (standalone skill, not part of a Kit)
 
 ### I need the contracts/reference
 

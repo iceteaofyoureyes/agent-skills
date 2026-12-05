@@ -1,0 +1,1368 @@
+#!/usr/bin/env python3
+"""Mechanical dispatch and verification helper for Orca orchestration.
+
+The Lead calls this script; it never calls a model. All Orca invocations add
+``--environment local --json`` and the binary is ``ORCH_ORCA_BIN`` (default
+``orca``). Configuration comes from ``.agents/orchestrator.json``.
+
+Quick reference (one example per subcommand, run from the project root;
+``--config PATH`` and ``--repo DIR`` are global and go before the subcommand)::
+
+    python3 scripts/orch.py config
+    python3 scripts/orch.py dispatch --role worker --spec-file .orch/task1.md
+    python3 scripts/orch.py changed --dispatch <dispatch-id>
+    python3 scripts/orch.py package --dispatch <dispatch-id> --out review.diff
+    python3 scripts/orch.py verify --dispatch <dispatch-id> --allowed-from <spec.md> --check unit
+
+``changed`` and ``package`` also accept a commit range via ``--base`` and
+``--head`` instead of ``--dispatch``.
+"""
+
+import argparse
+import datetime
+import difflib
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+
+DEFAULT_CONFIG = os.path.join(".agents", "orchestrator.json")
+DEFAULT_WORKSPACE = ".orch"
+DEFAULT_TIMEOUT = 1800
+ENV_FILE_RE = re.compile(r"(^|/)\.env($|\.)|\.env$")
+
+EXIT_CONFIG = 2
+EXIT_MISMATCH = 3
+
+
+class ConfigError(Exception):
+    """Invalid or missing configuration."""
+
+
+class OrchError(Exception):
+    """Runtime failure (git, Orca, filesystem)."""
+
+
+# ---------------------------------------------------------------------------
+# Small utilities
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(
+        timespec="seconds"
+    )
+
+
+def eprint(*args):
+    print(*args, file=sys.stderr)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_bytes(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def safe_relpath(path):
+    """Return a normalized repo-relative path, or raise for unsafe input."""
+    if not path or "\0" in path:
+        raise OrchError("unsafe empty path in git output")
+    if os.path.isabs(path):
+        raise OrchError("unsafe absolute path in git output: %s" % path)
+    parts = path.split("/")
+    if any(part == ".." for part in parts):
+        raise OrchError("unsafe parent traversal in git output: %s" % path)
+    return path
+
+
+def safe_component(value, label):
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or "\0" in value
+        or any(ord(char) < 32 for char in value)
+    ):
+        raise OrchError("unsafe %s: %r" % (label, value))
+    return value
+
+
+def safe_filename(name):
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._")
+    return cleaned or "check"
+
+
+def is_env_like(path):
+    return bool(ENV_FILE_RE.search(path.replace("\\", "/")))
+
+
+def matches_forbidden(path, pattern):
+    normalized = path.replace("\\", "/")
+    if fnmatch.fnmatchcase(normalized, pattern):
+        return True
+    if "**" not in pattern:
+        return fnmatch.fnmatchcase(os.path.basename(normalized), pattern)
+    return False
+
+
+def is_sensitive(path, forbidden_patterns):
+    normalized = path.replace("\\", "/")
+    if is_env_like(normalized):
+        return True
+    return any(matches_forbidden(normalized, pattern) for pattern in forbidden_patterns)
+
+
+def append_ledger(workspace, line):
+    os.makedirs(workspace, exist_ok=True)
+    with open(os.path.join(workspace, "ledger.md"), "a", encoding="utf-8") as handle:
+        handle.write(line.rstrip("\n") + "\n")
+
+
+def find_next_fields(value, found):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "next":
+                found.append(item)
+            else:
+                find_next_fields(item, found)
+    elif isinstance(value, list):
+        for item in value:
+            find_next_fields(item, found)
+    return found
+
+
+def find_key(value, wanted):
+    """Find the first value for a key at any depth."""
+    if isinstance(value, dict):
+        if wanted in value:
+            return value[wanted]
+        for item in value.values():
+            result = find_key(item, wanted)
+            if result is not None:
+                return result
+    elif isinstance(value, list):
+        for item in value:
+            result = find_key(item, wanted)
+            if result is not None:
+                return result
+    return None
+
+
+def normalize_model(value):
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value if part is not None]
+        return "/".join(parts) if parts else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return value
+            if isinstance(parsed, list):
+                parts = [str(part) for part in parsed if part is not None]
+                return "/".join(parts) if parts else None
+        return value
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+
+
+def _require_mapping(value, label):
+    if not isinstance(value, dict):
+        raise ConfigError("%s must be an object" % label)
+    return value
+
+
+def _optional_string(value, label):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ConfigError("%s must be a non-empty string or null" % label)
+    return value
+
+
+def load_config(path=None, start=None):
+    if path:
+        config_path = os.path.abspath(path)
+        if not os.path.isfile(config_path):
+            raise ConfigError("config not found: %s" % config_path)
+    else:
+        current = os.path.abspath(start or os.getcwd())
+        config_path = None
+        while True:
+            candidate = os.path.join(current, DEFAULT_CONFIG)
+            if os.path.isfile(candidate):
+                config_path = candidate
+                break
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+        if config_path is None:
+            raise ConfigError(
+                "no %s found in this directory or any parent" % DEFAULT_CONFIG
+            )
+    try:
+        with open(config_path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except OSError as exc:
+        raise ConfigError("cannot read config %s: %s" % (config_path, exc))
+    except ValueError as exc:
+        raise ConfigError("invalid JSON in %s: %s" % (config_path, exc))
+
+    data = _require_mapping(raw, "config")
+    version = data.get("version", 1)
+    if version != 1:
+        raise ConfigError("unsupported config version: %r" % (version,))
+
+    provider_policy = _require_mapping(
+        data.get("provider_policy", {}), "provider_policy"
+    )
+    for provider, policy in provider_policy.items():
+        if not isinstance(provider, str) or not isinstance(policy, str):
+            raise ConfigError("provider_policy entries must be strings")
+
+    raw_roles = _require_mapping(data.get("roles"), "roles")
+    if not raw_roles:
+        raise ConfigError("roles must not be empty")
+    roles = {}
+    for name, role in raw_roles.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigError("role names must be non-empty strings")
+        role = _require_mapping(role, "roles.%s" % name)
+        agent = role.get("agent")
+        if not isinstance(agent, str) or not agent:
+            raise ConfigError("roles.%s.agent must be a non-empty string" % name)
+        model = _optional_string(role.get("model"), "roles.%s.model" % name)
+        effort = _optional_string(role.get("effort"), "roles.%s.effort" % name)
+        if effort and not model:
+            raise ConfigError(
+                "roles.%s: effort without model is invalid "
+                "(Orca rejects --effort without --model)" % name
+            )
+        roles[name] = {"agent": agent, "model": model, "effort": effort}
+
+    isolation = data.get("isolation", "in-place")
+    if isolation not in ("in-place", "worktree"):
+        raise ConfigError("isolation must be 'in-place' or 'worktree'")
+
+    workspace_dir = data.get("workspace_dir", DEFAULT_WORKSPACE)
+    if not isinstance(workspace_dir, str) or not workspace_dir:
+        raise ConfigError("workspace_dir must be a non-empty string")
+    normalized_ws = os.path.normpath(workspace_dir)
+    if (
+        os.path.isabs(workspace_dir)
+        or normalized_ws in (".", "..")
+        or normalized_ws.startswith(".." + os.sep)
+    ):
+        raise ConfigError("workspace_dir must be a relative path inside the repo")
+
+    checks = _require_mapping(data.get("checks", {}), "checks")
+    for name, command in checks.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigError("check names must be non-empty strings")
+        if not isinstance(command, str) or not command:
+            raise ConfigError("checks.%s must be a non-empty string" % name)
+
+    timeout = data.get("check_timeout_sec", DEFAULT_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError("check_timeout_sec must be a positive number")
+
+    forbidden = data.get("forbidden_paths", [])
+    if not isinstance(forbidden, list) or not all(
+        isinstance(item, str) and item for item in forbidden
+    ):
+        raise ConfigError("forbidden_paths must be a list of non-empty strings")
+
+    return {
+        "version": 1,
+        "provider_policy": provider_policy,
+        "roles": roles,
+        "isolation": isolation,
+        "workspace_dir": workspace_dir,
+        "checks": checks,
+        "check_timeout_sec": timeout,
+        "forbidden_paths": forbidden,
+        "_config_path": config_path,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Git and workspace helpers
+
+
+def run_git(repo, args, timeout=None):
+    try:
+        return subprocess.run(
+            ["git", "-C", repo] + list(args),
+            capture_output=True,
+            timeout=timeout,
+        )
+    except OSError as exc:
+        raise OrchError("cannot run git: %s" % exc)
+
+
+def git_text(repo, args):
+    proc = run_git(repo, args)
+    if proc.returncode != 0:
+        message = proc.stderr.decode("utf-8", "replace").strip()
+        raise OrchError("git %s failed: %s" % (" ".join(args), message))
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def repo_root(repo):
+    root = os.path.abspath(repo or os.getcwd())
+    if not os.path.isdir(root):
+        raise OrchError("repo directory does not exist: %s" % root)
+    proc = run_git(root, ["rev-parse", "--show-toplevel"])
+    if proc.returncode == 0:
+        found = proc.stdout.decode("utf-8", "replace").strip()
+        if found:
+            return os.path.abspath(found)
+    return root
+
+
+def ensure_workspace(root, workspace_dir):
+    workspace = os.path.join(root, workspace_dir)
+    os.makedirs(workspace, exist_ok=True)
+    gitignore = os.path.join(workspace, ".gitignore")
+    if not os.path.exists(gitignore):
+        with open(gitignore, "w", encoding="utf-8") as handle:
+            handle.write("*\n")
+    else:
+        with open(gitignore, "r", encoding="utf-8") as handle:
+            lines = [line.strip() for line in handle]
+        if "*" not in lines:
+            with open(gitignore, "a", encoding="utf-8") as handle:
+                handle.write("*\n")
+    return workspace
+
+
+def git_head(repo):
+    proc = run_git(repo, ["rev-parse", "--verify", "HEAD"])
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace").strip() or None
+
+
+def git_diff_names(repo, base, head):
+    proc = run_git(repo, ["diff", "--name-only", "-z", "%s..%s" % (base, head)])
+    if proc.returncode != 0:
+        message = proc.stderr.decode("utf-8", "replace").strip()
+        raise OrchError("git diff %s..%s failed: %s" % (base, head, message))
+    paths = []
+    for raw in proc.stdout.split(b"\0"):
+        if not raw:
+            continue
+        path = raw.decode("utf-8", "surrogateescape")
+        if path:
+            paths.append(path)
+    return sorted(set(paths))
+
+
+def parse_porcelain(data):
+    """Return all paths mentioned by ``git status --porcelain=v1 -z``."""
+    records = data.split(b"\0")
+    paths = []
+    index = 0
+    while index < len(records):
+        record = records[index]
+        index += 1
+        if not record:
+            continue
+        if len(record) < 4:
+            continue
+        status = record[:2].decode("utf-8", "replace")
+        path = record[3:].decode("utf-8", "surrogateescape")
+        if status[0] in ("R", "C") or status[1] in ("R", "C"):
+            if index < len(records) and records[index]:
+                original = records[index].decode("utf-8", "surrogateescape")
+                index += 1
+                paths.append(original)
+        paths.append(path)
+    return paths
+
+
+def dirty_paths(repo):
+    proc = run_git(
+        repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
+    )
+    if proc.returncode != 0:
+        message = proc.stderr.decode("utf-8", "replace").strip()
+        raise OrchError("git status failed: %s" % message)
+    seen = set()
+    result = []
+    for path in parse_porcelain(proc.stdout):
+        path = safe_relpath(path)
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def tree_paths(repo, ref):
+    if not ref:
+        return set()
+    proc = run_git(repo, ["ls-tree", "-r", "--name-only", "-z", ref])
+    if proc.returncode != 0:
+        return set()
+    return {
+        raw.decode("utf-8", "surrogateescape")
+        for raw in proc.stdout.split(b"\0")
+        if raw
+    }
+
+
+def blob_at(repo, ref, path):
+    if not ref:
+        return None
+    proc = run_git(repo, ["show", "%s:%s" % (ref, path)])
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# Baseline snapshots
+
+
+def snapshot_baseline(repo, workspace):
+    """Copy every dirty path into a temporary baseline directory."""
+    temp_dir = tempfile.mkdtemp(prefix=".baseline-", dir=workspace)
+    manifest = {}
+    for path in sorted(set(dirty_paths(repo))):
+        safe_relpath(path)
+        source = os.path.join(repo, *path.split("/"))
+        if os.path.isfile(source) or os.path.islink(source):
+            try:
+                manifest[path] = sha256_file(source)
+            except OSError as exc:
+                raise OrchError("cannot read %s for baseline: %s" % (path, exc))
+            destination = os.path.join(temp_dir, "files", *path.split("/"))
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.copyfile(source, destination)
+        else:
+            manifest[path] = None
+    with open(os.path.join(temp_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    meta = {"head": git_head(repo), "created": now_iso()}
+    with open(os.path.join(temp_dir, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump(meta, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    return temp_dir
+
+
+def place_baseline(temp_dir, final_dir):
+    if os.path.exists(final_dir):
+        raise OrchError("baseline destination already exists: %s" % final_dir)
+    os.makedirs(os.path.dirname(final_dir), exist_ok=True)
+    shutil.move(temp_dir, final_dir)
+
+
+def load_manifest(baseline_dir):
+    path = os.path.join(baseline_dir, "manifest.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise OrchError("cannot read baseline manifest: %s" % exc)
+    if not isinstance(data, dict):
+        raise OrchError("invalid baseline manifest: %s" % path)
+    return data
+
+
+def load_baseline_meta(baseline_dir):
+    path = os.path.join(baseline_dir, "meta.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_dispatch(workspace, dispatch_id):
+    safe_component(dispatch_id, "dispatch id")
+    path = os.path.join(workspace, dispatch_id, "dispatch.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise OrchError("cannot read dispatch record %s: %s" % (path, exc))
+    if not isinstance(data, dict):
+        raise OrchError("invalid dispatch record: %s" % path)
+    return data
+
+
+def baseline_state(repo, baseline_dir, manifest, head_ref, path, head_paths):
+    if path in manifest:
+        return manifest[path]
+    if path in head_paths:
+        blob = blob_at(repo, head_ref, path)
+        return sha256_bytes(blob) if blob is not None else None
+    return None
+
+
+def current_state(repo, path):
+    full = os.path.join(repo, *safe_relpath(path).split("/"))
+    if os.path.isfile(full) or os.path.islink(full):
+        try:
+            return sha256_file(full)
+        except OSError as exc:
+            raise OrchError("cannot read %s: %s" % (path, exc))
+    return None
+
+
+def changed_in_place(repo, workspace, dispatch_id):
+    dispatch_dir = os.path.join(workspace, dispatch_id)
+    baseline_dir = os.path.join(dispatch_dir, "baseline")
+    manifest = load_manifest(baseline_dir)
+    meta = load_baseline_meta(baseline_dir)
+    head_ref = meta.get("head") or git_head(repo)
+    head_paths = tree_paths(repo, head_ref)
+
+    candidates = set(manifest)
+    for path in dirty_paths(repo):
+        candidates.add(safe_relpath(path))
+
+    changed = []
+    for path in sorted(candidates):
+        before = baseline_state(
+            repo, baseline_dir, manifest, head_ref, path, head_paths
+        )
+        after = current_state(repo, path)
+        if before != after:
+            changed.append(path)
+    return changed
+
+
+def changed_paths(repo, workspace, dispatch_id=None, base=None, head=None):
+    if base or head:
+        if not base:
+            raise OrchError("--head requires --base")
+        return git_diff_names(repo, base, head or "HEAD")
+    if not dispatch_id:
+        raise OrchError("provide --dispatch or --base/--head")
+    dispatch = load_dispatch(workspace, dispatch_id)
+    if dispatch.get("isolation") == "worktree":
+        base = base or dispatch.get("base") or "HEAD"
+        head = head or "HEAD"
+        return git_diff_names(repo, base, head)
+    return changed_in_place(repo, workspace, dispatch_id)
+
+
+# ---------------------------------------------------------------------------
+# Orca calls
+
+
+def orca_bin():
+    return os.environ.get("ORCH_ORCA_BIN", "orca")
+
+
+def run_orca(args):
+    argv = [orca_bin()] + list(args)
+    try:
+        return subprocess.run(argv, capture_output=True)
+    except OSError as exc:
+        raise OrchError("cannot run %s: %s" % (argv[0], exc))
+
+
+def parse_json_output(proc, label):
+    text = proc.stdout.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        eprint("%s returned non-JSON output:" % label)
+        if text:
+            sys.stdout.write(text)
+            if not text.endswith("\n"):
+                sys.stdout.write("\n")
+        stderr = proc.stderr.decode("utf-8", "replace")
+        if stderr:
+            sys.stderr.write(stderr)
+            if not stderr.endswith("\n"):
+                sys.stderr.write("\n")
+        raise OrchError("%s returned non-JSON output" % label)
+
+
+def worker_show(dispatch_id):
+    proc = run_orca(
+        [
+            "orchestration",
+            "worker-show",
+            "--environment",
+            "local",
+            "--dispatch",
+            dispatch_id,
+            "--json",
+            "--full",
+        ]
+    )
+    if proc.returncode != 0:
+        print_orca_failure(proc)
+        raise OrchError("worker-show failed for dispatch %s" % dispatch_id)
+    return parse_json_output(proc, "worker-show")
+
+
+def effective_from_show(show):
+    node = show
+    for key in ("result", "worker", "startOptions", "launch", "effective"):
+        if not isinstance(node, dict) or key not in node:
+            return {"agent": None, "model": None, "effort": None}
+        node = node[key]
+    if not isinstance(node, dict):
+        return {"agent": None, "model": None, "effort": None}
+    return {
+        "agent": node.get("agent"),
+        "model": normalize_model(node.get("model")),
+        "effort": node.get("effort"),
+    }
+
+
+def compare_effective(expected, effective):
+    problems = []
+    if effective.get("agent") != expected.get("agent"):
+        problems.append(
+            (
+                "AGENT_MISMATCH",
+                "expected=%s effective=%s"
+                % (expected.get("agent"), effective.get("agent")),
+            )
+        )
+    if expected.get("model") is not None and effective.get("model") != expected.get(
+        "model"
+    ):
+        problems.append(
+            (
+                "MODEL_MISMATCH",
+                "expected=%s effective=%s"
+                % (expected.get("model"), effective.get("model")),
+            )
+        )
+    if expected.get("effort") is not None and effective.get("effort") != expected.get(
+        "effort"
+    ):
+        problems.append(
+            (
+                "EFFORT_MISMATCH",
+                "expected=%s effective=%s"
+                % (expected.get("effort"), effective.get("effort")),
+            )
+        )
+    return problems
+
+
+def print_orca_failure(proc):
+    stdout = proc.stdout.decode("utf-8", "replace")
+    stderr = proc.stderr.decode("utf-8", "replace")
+    if stdout:
+        sys.stdout.write(stdout)
+        if not stdout.endswith("\n"):
+            sys.stdout.write("\n")
+    if stderr:
+        sys.stderr.write(stderr)
+        if not stderr.endswith("\n"):
+            sys.stderr.write("\n")
+
+
+# ---------------------------------------------------------------------------
+# Commands
+
+
+def resolve_role(config, name, model_override, effort_override):
+    roles = config["roles"]
+    if name not in roles:
+        raise ConfigError("unknown role: %s (configured: %s)" % (name, ", ".join(roles)))
+    role = roles[name]
+    model = model_override if model_override is not None else role["model"]
+    effort = effort_override if effort_override is not None else role["effort"]
+    if effort and not model:
+        raise ConfigError(
+            "role %s: effort without model is invalid "
+            "(Orca rejects --effort without --model)" % name
+        )
+    return {"agent": role["agent"], "model": model, "effort": effort}
+
+
+def cmd_config(args, config):
+    public = {key: value for key, value in config.items() if not key.startswith("_")}
+    print(json.dumps(public, indent=2, sort_keys=True))
+    return 0
+
+
+def write_dispatch_json(dispatch_dir, record):
+    path = os.path.join(dispatch_dir, "dispatch.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def append_dispatch_ledger(workspace, dispatch_id, role, expected, check):
+    append_ledger(
+        workspace,
+        "- %s dispatch %s role=%s agent=%s model=%s effort=%s check=%s"
+        % (
+            now_iso(),
+            dispatch_id,
+            role,
+            expected["agent"],
+            expected["model"] if expected["model"] is not None else "-",
+            expected["effort"] if expected["effort"] is not None else "-",
+            check,
+        ),
+    )
+
+
+def cmd_dispatch(args, config):
+    root = repo_root(args.repo)
+    expected = resolve_role(config, args.role, args.model, args.effort)
+    workspace = ensure_workspace(root, config["workspace_dir"])
+    isolation = config["isolation"]
+    worktree = args.worktree if args.worktree is not None else "path:%s" % root
+    started = int(time.time())
+
+    baseline_temp = None
+    base_sha = git_head(root)
+    if isolation == "in-place":
+        baseline_temp = snapshot_baseline(root, workspace)
+
+    argv = [orca_bin(), "orchestration", "worker-start"]
+    argv += ["--environment", "local", "--agent", expected["agent"]]
+    if expected["model"] is not None:
+        argv += ["--model", expected["model"]]
+    if expected["effort"] is not None:
+        argv += ["--effort", expected["effort"]]
+    if args.spec_file:
+        argv += ["--spec-file", args.spec_file]
+    else:
+        argv += ["--task", args.task]
+    argv += ["--worktree", worktree]
+    if args.keep_open:
+        argv.append("--keep-open")
+    argv.append("--json")
+
+    if args.dry_run:
+        if baseline_temp:
+            destination = os.path.join(workspace, "dry-run-%d" % started, "baseline")
+            place_baseline(baseline_temp, destination)
+        print(json.dumps(argv))
+        return 0
+
+    proc = run_orca(argv[1:])
+    if proc.returncode != 0:
+        print_orca_failure(proc)
+        if baseline_temp and os.path.isdir(baseline_temp):
+            shutil.rmtree(baseline_temp, ignore_errors=True)
+        return 1
+    try:
+        output = parse_json_output(proc, "worker-start")
+    except OrchError:
+        if baseline_temp and os.path.isdir(baseline_temp):
+            shutil.rmtree(baseline_temp, ignore_errors=True)
+        return 1
+
+    dispatch_id = find_key(output, "dispatchId")
+    if not isinstance(dispatch_id, str) or not dispatch_id:
+        eprint("worker-start output did not contain dispatchId")
+        print(json.dumps(output, indent=2, sort_keys=True))
+        if baseline_temp and os.path.isdir(baseline_temp):
+            shutil.rmtree(baseline_temp, ignore_errors=True)
+        return 1
+    safe_component(dispatch_id, "dispatch id")
+
+    print("dispatch=%s" % dispatch_id)
+    next_fields = find_next_fields(output, [])
+    if next_fields:
+        for item in next_fields:
+            if isinstance(item, str):
+                print("next=%s" % item)
+            else:
+                print("next=%s" % json.dumps(item, sort_keys=True))
+
+    try:
+        show = worker_show(dispatch_id)
+    except OrchError as exc:
+        receipt_error = str(exc)
+        dispatch_dir = os.path.join(workspace, dispatch_id)
+        os.makedirs(dispatch_dir, exist_ok=True)
+        if baseline_temp:
+            place_baseline(baseline_temp, os.path.join(dispatch_dir, "baseline"))
+        record = {
+            "dispatchId": dispatch_id,
+            "role": args.role,
+            "expected": expected,
+            "effective": None,
+            "receiptError": receipt_error,
+            "spec": args.spec_file,
+            "task": args.task,
+            "repo": root,
+            "started": started,
+            "isolation": isolation,
+            "base": base_sha,
+        }
+        write_dispatch_json(dispatch_dir, record)
+        append_dispatch_ledger(workspace, dispatch_id, args.role, expected, "UNKNOWN")
+        print("RECEIPT_UNAVAILABLE %s" % receipt_error)
+        return EXIT_MISMATCH
+
+    effective = effective_from_show(show)
+
+    dispatch_dir = os.path.join(workspace, dispatch_id)
+    os.makedirs(dispatch_dir, exist_ok=True)
+    if baseline_temp:
+        place_baseline(baseline_temp, os.path.join(dispatch_dir, "baseline"))
+
+    record = {
+        "dispatchId": dispatch_id,
+        "role": args.role,
+        "expected": expected,
+        "effective": effective,
+        "spec": args.spec_file,
+        "task": args.task,
+        "repo": root,
+        "started": started,
+        "isolation": isolation,
+        "base": base_sha,
+    }
+    write_dispatch_json(dispatch_dir, record)
+
+    problems = compare_effective(expected, effective)
+    check = "OK" if not problems else "MISMATCH"
+    append_dispatch_ledger(workspace, dispatch_id, args.role, expected, check)
+    if problems:
+        for label, detail in problems:
+            print("%s %s" % (label, detail))
+        return EXIT_MISMATCH
+    return 0
+
+
+def dispatch_workspace(args, config):
+    root = repo_root(args.repo)
+    workspace = ensure_workspace(root, config["workspace_dir"])
+    return root, workspace
+
+
+def cmd_changed(args, config):
+    root, workspace = dispatch_workspace(args, config)
+    if not args.dispatch and not (args.base and args.head):
+        raise OrchError("provide --dispatch or --base with --head")
+    paths = changed_paths(
+        root, workspace, dispatch_id=args.dispatch, base=args.base, head=args.head
+    )
+    for path in paths:
+        print(path)
+    return 0
+
+
+def baseline_content(repo, workspace, dispatch_id, path):
+    baseline_dir = os.path.join(workspace, dispatch_id, "baseline")
+    manifest = load_manifest(baseline_dir)
+    if path in manifest:
+        if manifest[path] is None:
+            return None
+        stored = os.path.join(baseline_dir, "files", *path.split("/"))
+        try:
+            return read_bytes(stored)
+        except OSError as exc:
+            raise OrchError("cannot read baseline content for %s: %s" % (path, exc))
+    meta = load_baseline_meta(baseline_dir)
+    ref = meta.get("head") or git_head(repo)
+    if ref and path in tree_paths(repo, ref):
+        return blob_at(repo, ref, path)
+    return None
+
+
+def current_content(repo, path):
+    full = os.path.join(repo, *safe_relpath(path).split("/"))
+    if os.path.isfile(full) or os.path.islink(full):
+        return read_bytes(full)
+    return None
+
+
+def text_diff(path, before, after):
+    old_name = "a/%s" % path if before is not None else "/dev/null"
+    new_name = "b/%s" % path if after is not None else "/dev/null"
+    old_text = (before or b"").decode("utf-8", "replace").splitlines()
+    new_text = (after or b"").decode("utf-8", "replace").splitlines()
+    diff = difflib.unified_diff(
+        old_text, new_text, fromfile=old_name, tofile=new_name, lineterm="", n=3
+    )
+    return "\n".join(diff) + "\n"
+
+
+def redact_sensitive_diff(text, forbidden_patterns):
+    output = []
+    skip = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            match = re.match(r"diff --git a/(.*) b/(.*)\s*$", line)
+            path = match.group(2) if match else ""
+            if is_sensitive(path, forbidden_patterns):
+                output.append(line)
+                output.append("# content omitted for sensitive path: %s\n" % path)
+                skip = True
+            else:
+                output.append(line)
+                skip = False
+        elif skip:
+            continue
+        else:
+            output.append(line)
+    return "".join(output)
+
+
+def cmd_package(args, config):
+    root, workspace = dispatch_workspace(args, config)
+    if not args.dispatch and not (args.base and args.head):
+        raise OrchError("provide --dispatch or --base with --head")
+
+    dispatch = None
+    if args.dispatch:
+        dispatch = load_dispatch(workspace, args.dispatch)
+    range_mode = bool(args.base or args.head)
+    if not range_mode and dispatch and dispatch.get("isolation") == "worktree":
+        range_mode = True
+
+    if range_mode:
+        base = args.base or (dispatch or {}).get("base")
+        head = args.head or "HEAD"
+        if not base:
+            raise OrchError("--base is required for a commit-range package")
+        changed = git_diff_names(root, base, head)
+        lines = [
+            "# Review package\n",
+            "repo: %s\n" % root,
+            "range: %s..%s\n" % (base, head),
+            "generated: %s\n" % now_iso(),
+            "\n## Changed files\n",
+        ]
+        lines += ["- %s\n" % path for path in changed]
+        lines.append("\n## Commits\n")
+        lines.append(git_text(root, ["log", "--oneline", "%s..%s" % (base, head)]))
+        lines.append("\n## Diff stat\n")
+        lines.append(git_text(root, ["diff", "--stat", "%s..%s" % (base, head)]))
+        lines.append("\n## Diff\n")
+        diff_text = git_text(root, ["diff", "-U10", "%s..%s" % (base, head)])
+        lines.append(redact_sensitive_diff(diff_text, config["forbidden_paths"]))
+        content = "".join(lines)
+        if args.out:
+            out_path = os.path.abspath(args.out)
+        else:
+            label = "%s-%s" % (safe_filename(str(base)), safe_filename(str(head)))
+            out_path = os.path.join(workspace, "review-%s.diff" % label)
+    else:
+        dispatch_id = args.dispatch
+        changed = changed_in_place(root, workspace, dispatch_id)
+        lines = [
+            "# Review package\n",
+            "dispatch: %s\n" % dispatch_id,
+            "repo: %s\n" % root,
+            "generated: %s\n" % now_iso(),
+            "\n## Changed files\n",
+        ]
+        lines += ["- %s\n" % path for path in changed]
+        lines.append("\n## Diff\n")
+        for path in changed:
+            if is_sensitive(path, config["forbidden_paths"]):
+                lines.append("\n### %s\ncontent omitted for sensitive path\n" % path)
+                continue
+            before = baseline_content(root, workspace, dispatch_id, path)
+            after = current_content(root, path)
+            if before == after:
+                continue
+            binary = (before is not None and b"\0" in before) or (
+                after is not None and b"\0" in after
+            )
+            if binary:
+                lines.append("\n### %s\nBinary file; content omitted.\n" % path)
+                continue
+            lines.append("\n### %s\n" % path)
+            lines.append(text_diff(path, before, after))
+        content = "".join(lines)
+        if args.out:
+            out_path = os.path.abspath(args.out)
+        else:
+            out_path = os.path.join(workspace, dispatch_id, "review.diff")
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+        if not content.endswith("\n"):
+            handle.write("\n")
+    print(out_path)
+    return 0
+
+
+def parse_allowed_from(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError as exc:
+        raise OrchError("cannot read spec file %s: %s" % (path, exc))
+    heading_level = None
+    allowed = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            level = len(stripped) - len(stripped.lstrip("#"))
+            if heading_level is None:
+                if "allowed files" in stripped.lower():
+                    heading_level = level
+                continue
+            if level <= heading_level:
+                break
+            continue
+        if heading_level is None:
+            continue
+        if stripped.startswith(("-", "*", "+")):
+            for match in re.findall(r"`([^`]+)`", stripped):
+                allowed.append(match.strip())
+    if heading_level is None:
+        raise OrchError("no 'Allowed files' heading found in %s" % path)
+    return allowed
+
+
+def run_check(name, command, repo, log_path, timeout):
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    try:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            cwd=repo,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+        )
+        output = proc.stdout or b""
+        code = proc.returncode
+        passed = code == 0
+        detail = "exit=%d log=%s" % (
+            code,
+            os.path.basename(os.path.dirname(log_path))
+            + "/"
+            + os.path.basename(log_path),
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or b""
+        passed = False
+        detail = "timeout after %ss log=%s" % (
+            timeout,
+            os.path.basename(os.path.dirname(log_path))
+            + "/"
+            + os.path.basename(log_path),
+        )
+    except OSError as exc:
+        output = str(exc).encode("utf-8", "replace")
+        passed = False
+        detail = "could not run: %s" % exc
+    try:
+        with open(log_path, "wb") as handle:
+            handle.write(output)
+    except OSError as exc:
+        raise OrchError("cannot write check log %s: %s" % (log_path, exc))
+    return passed, detail
+
+
+def print_table(rows):
+    widths = [len("GATE"), len("RESULT"), len("DETAIL")]
+    for gate, result, detail in rows:
+        widths[0] = max(widths[0], len(gate))
+        widths[1] = max(widths[1], len(result))
+        widths[2] = max(widths[2], len(detail))
+    print(
+        "%-*s | %-*s | %s"
+        % (widths[0], "GATE", widths[1], "RESULT", "DETAIL")
+    )
+    for gate, result, detail in rows:
+        print(
+            "%-*s | %-*s | %s"
+            % (widths[0], gate, widths[1], result, detail)
+        )
+
+
+def cmd_verify(args, config):
+    root, workspace = dispatch_workspace(args, config)
+    dispatch_id = args.dispatch
+    dispatch = load_dispatch(workspace, dispatch_id)
+    dispatch_dir = os.path.join(workspace, dispatch_id)
+    rows = []
+
+    if args.no_receipt:
+        rows.append(("receipt", "NOT_RUN", "skipped by --no-receipt"))
+    else:
+        expected = dispatch.get("expected") or {}
+        try:
+            show = worker_show(dispatch_id)
+            effective = effective_from_show(show)
+            problems = compare_effective(expected, effective)
+        except OrchError as exc:
+            rows.append(("receipt", "FAIL", str(exc)))
+        else:
+            if problems:
+                detail = "; ".join("%s %s" % pair for pair in problems)
+                rows.append(("receipt", "FAIL", detail))
+            else:
+                rows.append(
+                    (
+                        "receipt",
+                        "PASS",
+                        "agent=%s model=%s effort=%s"
+                        % (
+                            effective.get("agent"),
+                            effective.get("model"),
+                            effective.get("effort"),
+                        ),
+                    )
+                )
+
+    changed = changed_paths(root, workspace, dispatch_id=dispatch_id)
+
+    allowed = []
+    for group in args.allowed or []:
+        allowed.extend(group)
+    for spec in args.allowed_from or []:
+        allowed.extend(parse_allowed_from(spec))
+    if not allowed:
+        rows.append(("scope", "NOT_RUN", "no --allowed or --allowed-from"))
+    else:
+        unmatched = [
+            path
+            for path in changed
+            if not any(fnmatch.fnmatchcase(path, pattern) for pattern in allowed)
+        ]
+        if unmatched:
+            rows.append(
+                (
+                    "scope",
+                    "FAIL",
+                    "%d changed path(s) outside allowed globs: %s"
+                    % (len(unmatched), ", ".join(unmatched)),
+                )
+            )
+        else:
+            rows.append(
+                (
+                    "scope",
+                    "PASS",
+                    "%d changed path(s) match allowed globs" % len(changed),
+                )
+            )
+
+    forbidden_matches = []
+    for path in changed:
+        for pattern in config["forbidden_paths"]:
+            if matches_forbidden(path, pattern):
+                forbidden_matches.append("%s (%s)" % (path, pattern))
+                break
+    if forbidden_matches:
+        rows.append(
+            (
+                "forbidden",
+                "FAIL",
+                "forbidden path changed: %s" % ", ".join(forbidden_matches),
+            )
+        )
+    else:
+        rows.append(("forbidden", "PASS", "no forbidden path changed"))
+
+    requested = []
+    for group in args.check or []:
+        requested.extend(group)
+    if requested:
+        unknown = [name for name in requested if name not in config["checks"]]
+        for name in unknown:
+            rows.append(
+                ("check:%s" % name, "FAIL", "no such configured check")
+            )
+        check_names = [name for name in requested if name in config["checks"]]
+    else:
+        check_names = list(config["checks"].keys())
+
+    if not check_names and not requested:
+        rows.append(("check", "NOT_RUN", "no checks configured"))
+    else:
+        timeout = config["check_timeout_sec"]
+        for name in check_names:
+            log_path = os.path.join(
+                dispatch_dir, "checks", safe_filename(name) + ".log"
+            )
+            passed, detail = run_check(
+                name, config["checks"][name], root, log_path, timeout
+            )
+            rows.append(
+                ("check:%s" % name, "PASS" if passed else "FAIL", detail)
+            )
+
+    print_table(rows)
+    failed = [row for row in rows if row[1] == "FAIL"]
+    result = "OK" if not failed else "FAIL"
+    append_ledger(
+        workspace,
+        "- %s verify %s gates=%d fail=%d result=%s"
+        % (now_iso(), dispatch_id, len(rows), len(failed), result),
+    )
+    return 0 if not failed else 1
+
+
+# ---------------------------------------------------------------------------
+# Argument handling
+
+
+def split_global_options(argv):
+    """Accept --config/--repo before or after the subcommand."""
+    config = None
+    repo = None
+    rest = []
+    index = 0
+    while index < len(argv):
+        item = argv[index]
+        if item in ("--config", "--repo"):
+            if index + 1 >= len(argv):
+                rest.append(item)
+                index += 1
+                continue
+            value = argv[index + 1]
+            if item == "--config":
+                config = value
+            else:
+                repo = value
+            index += 2
+            continue
+        if item.startswith("--config="):
+            config = item.split("=", 1)[1]
+            index += 1
+            continue
+        if item.startswith("--repo="):
+            repo = item.split("=", 1)[1]
+            index += 1
+            continue
+        rest.append(item)
+        index += 1
+    return rest, config, repo
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="orch.py",
+        description="Dispatch Orca workers and verify their results from a project config.",
+    )
+    parser.add_argument("--config", help="path to .agents/orchestrator.json")
+    parser.add_argument("--repo", default=None, help="repository directory (default: cwd)")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("config", help="validate config and print resolved roles")
+
+    dispatch = sub.add_parser("dispatch", help="start a worker and record its receipt")
+    dispatch.add_argument("--role", required=True, help="configured role name, e.g. worker")
+    source = dispatch.add_mutually_exclusive_group(required=True)
+    source.add_argument("--spec-file", help="spec file passed to worker-start")
+    source.add_argument("--task", help="existing Orca task id passed to worker-start")
+    dispatch.add_argument("--model", help="override the role model")
+    dispatch.add_argument("--effort", help="override the role effort")
+    dispatch.add_argument(
+        "--worktree",
+        default=None,
+        help="Orca worktree selector (default: path:<repo root>)",
+    )
+    dispatch.add_argument("--keep-open", action="store_true", help="pass --keep-open")
+    dispatch.add_argument(
+        "--dry-run", action="store_true", help="print argv and create baseline only"
+    )
+
+    changed = sub.add_parser("changed", help="list paths changed since the baseline")
+    changed.add_argument("--dispatch", help="dispatch id")
+    changed.add_argument("--base", help="commit range base")
+    changed.add_argument("--head", help="commit range head")
+
+    package = sub.add_parser("package", help="write a review package")
+    package.add_argument("--dispatch", help="dispatch id")
+    package.add_argument("--out", help="output file")
+    package.add_argument("--base", help="commit range base")
+    package.add_argument("--head", help="commit range head")
+
+    verify = sub.add_parser("verify", help="run receipt, scope, forbidden and checks")
+    verify.add_argument("--dispatch", required=True, help="dispatch id")
+    verify.add_argument(
+        "--allowed", action="append", nargs="+", metavar="GLOB", help="allowed path glob"
+    )
+    verify.add_argument(
+        "--allowed-from",
+        action="append",
+        metavar="SPEC.md",
+        help="read allowed globs from an Allowed files markdown section",
+    )
+    verify.add_argument(
+        "--check", action="append", nargs="+", metavar="NAME", help="configured check name"
+    )
+    verify.add_argument(
+        "--no-receipt", action="store_true", help="skip the worker-show receipt gate"
+    )
+    return parser
+
+
+def main(argv=None):
+    raw = list(sys.argv[1:] if argv is None else argv)
+    rest, global_config, global_repo = split_global_options(raw)
+    parser = build_parser()
+    args = parser.parse_args(rest)
+    if global_config is not None:
+        args.config = global_config
+    if global_repo is not None:
+        args.repo = global_repo
+    if args.repo is None:
+        args.repo = os.getcwd()
+
+    try:
+        config = load_config(args.config, start=os.path.abspath(args.repo))
+    except ConfigError as exc:
+        eprint("CONFIG_ERROR: %s" % exc)
+        return EXIT_CONFIG
+
+    handlers = {
+        "config": cmd_config,
+        "dispatch": cmd_dispatch,
+        "changed": cmd_changed,
+        "package": cmd_package,
+        "verify": cmd_verify,
+    }
+    try:
+        return handlers[args.command](args, config)
+    except ConfigError as exc:
+        eprint("CONFIG_ERROR: %s" % exc)
+        return EXIT_CONFIG
+    except OrchError as exc:
+        eprint("ERROR: %s" % exc)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
