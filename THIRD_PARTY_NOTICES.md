@@ -175,3 +175,16 @@ The Dev Kit assembly under `kits/dev/plugin/` carries its own `THIRD_PARTY_NOTIC
 - License location: kits/dev/plugin/licenses/SUPERPOWERS_LICENSE.txt
 
 GitHub Spec Kit 1.0.11 and codebase-memory-mcp are Dev Kit runtime dependencies and are not redistributed in this plugin payload. Spec Kit transports VNext workflow state and bundles; its feature-spec planning commands remain excluded. The canonical requirements-gap-auditor and verification-before-completion remain shared repository skills rather than files duplicated into the Dev Kit plugin.
+
+## Standalone skills
+
+### multi-agent-orchestrator — Superpowers SDD scripts
+
+- Component: `multi-agent-orchestrator/scripts/vendor/superpowers/` (`task-brief`, `sdd-workspace`, `sdd-repo`, `review-package`)
+- Source: https://github.com/obra/superpowers
+- Revision: 22f0b463e7a5e579904dd6211a520321035526f7
+- Source path: skills/subagent-driven-development/scripts/
+- License: MIT
+- Copyright: Copyright (c) 2025 Jesse Vincent
+- Local changes: none to script files. The skill's task loop (SKILL.md) is an adaptation of `subagent-driven-development` to Orca workers.
+- License location: multi-agent-orchestrator/scripts/vendor/superpowers/LICENSE

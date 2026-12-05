@@ -1,0 +1,32 @@
+{
+  "_comment": "Per-project config for scripts/orch.py. Roles without an explicit model use Orca's configured default.",
+  "version": 1,
+  "provider_policy": {
+    "deepseek": "allowed"
+  },
+  "roles": {
+    "worker": {
+      "agent": "dsh",
+      "model": "magpie/group/deepseek",
+      "effort": "high"
+    },
+    "reviewer": {
+      "agent": "codex",
+      "model": null,
+      "effort": null
+    }
+  },
+  "isolation": "in-place",
+  "workspace_dir": ".orch",
+  "checks": {
+    "unit": "python3 -m unittest discover -s tests -q"
+  },
+  "check_timeout_sec": 1800,
+  "forbidden_paths": [
+    ".env",
+    "*.env",
+    ".local/**",
+    "*.pem",
+    "*.key"
+  ]
+}

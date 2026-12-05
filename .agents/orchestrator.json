@@ -1,0 +1,32 @@
+{
+  "_comment": "Project config for multi-agent-orchestrator/scripts/orch.py. provider_policy deepseek=allowed: Human decision 2026-12-05 (public MIT repo, no secrets).",
+  "version": 1,
+  "provider_policy": {
+    "deepseek": "allowed"
+  },
+  "roles": {
+    "worker": {
+      "agent": "dsh",
+      "model": "magpie/group/deepseek",
+      "effort": "high"
+    },
+    "reviewer": {
+      "agent": "codex",
+      "model": null,
+      "effort": null
+    }
+  },
+  "isolation": "in-place",
+  "workspace_dir": ".orch",
+  "checks": {
+    "orchestrator-unit": "python3 -m unittest discover -s multi-agent-orchestrator/tests -q"
+  },
+  "check_timeout_sec": 1800,
+  "forbidden_paths": [
+    ".env",
+    "*.env",
+    ".local/**",
+    "*.pem",
+    "*.key"
+  ]
+}

@@ -124,6 +124,7 @@ Chi tiết: [Cài đặt](docs/vi/INSTALLATION.md).
 - Tester: [Test Quick Start](docs/vi/TEST_KIT_QUICKSTART.md) · [English overview](docs/en/TEST_KIT_MANUAL.md)
 - Automation / Execution: [Automation](docs/vi/TEST_AUTOMATION_V1.md) · [Execution & Retest](docs/vi/TEST_EXECUTION_VNEXT.md)
 - Project Owner / Tech Lead: [Project Foundation](docs/vi/PROJECT_FOUNDATION.md)
+- Lead điều phối worker rẻ hơn trong Orca: [multi-agent-orchestrator](multi-agent-orchestrator/README.md) (skill độc lập, không thuộc Kit nào)
 
 ### Tôi cần đọc contract/reference sâu hơn
 
