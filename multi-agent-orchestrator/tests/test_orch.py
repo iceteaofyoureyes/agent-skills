@@ -677,6 +677,20 @@ class OrchTestCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("result=PARTIAL(receipt,check)", proc.stdout)
 
+    def test_read_only_scope_for_reviewers(self):
+        self.write("kept.txt", "one\n")
+        self.commit_all()
+        _, dispatch_id = self.dispatch()
+        proc = self._verify(dispatch_id, "--read-only", "--check", "ok")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("read-only: no path changed", proc.stdout)
+        self.write("kept.txt", "edited by reviewer\n")
+        proc = self._verify(dispatch_id, "--read-only", "--check", "ok")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        proc = self._verify(dispatch_id, "--read-only", "--allowed", "kept.txt", "--check", "ok")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("conflicts", proc.stdout)
+
     def test_no_checks_conflicts_with_check(self):
         dispatch_id = self._changed_dispatch()
         proc = self._verify(

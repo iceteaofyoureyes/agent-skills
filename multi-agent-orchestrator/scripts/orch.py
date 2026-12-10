@@ -1570,7 +1570,21 @@ def cmd_verify(args, config):
             allowed.extend(parse_allowed_from(spec))
         except OrchError as exc:
             scope_error = str(exc)
-    if scope_error:
+    if args.read_only and (allowed or scope_error):
+        rows.append(("scope", "FAIL", "--read-only conflicts with --allowed/--allowed-from"))
+    elif args.read_only:
+        if changed:
+            rows.append(
+                (
+                    "scope",
+                    "FAIL",
+                    "read-only dispatch changed %d path(s): %s"
+                    % (len(changed), ", ".join(changed)),
+                )
+            )
+        else:
+            rows.append(("scope", "PASS", "read-only: no path changed"))
+    elif scope_error:
         rows.append(("scope", "FAIL", scope_error))
     elif not allowed and args.no_scope:
         rows.append(("scope", "NOT_RUN", "skipped by --no-scope"))
@@ -1840,6 +1854,11 @@ def build_parser():
     )
     verify.add_argument(
         "--no-receipt", action="store_true", help="skip the worker-show receipt gate"
+    )
+    verify.add_argument(
+        "--read-only",
+        action="store_true",
+        help="scope for reviewers: PASS only if the dispatch changed no path",
     )
     verify.add_argument(
         "--skills-from",
