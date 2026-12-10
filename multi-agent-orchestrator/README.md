@@ -24,7 +24,7 @@ Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
    - `provider_policy`: provider nào được nhận source của project;
    - `isolation`: `in-place` (worker sửa ngay checkout hiện tại, không commit) hoặc `worktree`;
    - `checks`: lệnh build/test/lint mà `verify` sẽ chạy.
-3. Kiểm tra: `python3 ~/.agents/skills/multi-agent-orchestrator/scripts/orch.py config`.
+3. Kiểm tra (từ thư mục skill do Magpie cài; Linux/Docker dùng `python3`, Windows dùng `py -3`): `<py> scripts/orch.py config`. Trong `checks`, dùng `{python}` thay cho tên interpreter.
 4. Thêm `.orch/` (hoặc `workspace_dir` bạn chọn) — script tự tạo `.gitignore` bên trong.
 
 ## Dùng hằng ngày

@@ -171,7 +171,8 @@ class OrchTestCase(unittest.TestCase):
         proc, dispatch_id = self.dispatch()
         self.assertEqual(dispatch_id, "disp-1")
         self.assertIn("next=wait-for-worker", proc.stdout)
-        repo_root = self.git("rev-parse", "--show-toplevel").strip()
+        # orch.repo_root() normalizes git's path to the native form (C:\ on Windows).
+        repo_root = os.path.abspath(self.git("rev-parse", "--show-toplevel").strip())
 
         calls = self.calls()
         self.assertEqual(calls[0][:2], ["orchestration", "worker-start"])
@@ -243,7 +244,13 @@ class OrchTestCase(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         call = self.calls()[0]
-        self.assertEqual(call[call.index("--worktree") + 1], "path:" + repo_root)
+        selector = call[call.index("--worktree") + 1]
+        self.assertTrue(selector.startswith("path:"), selector)
+        # git reports C:/... on Windows while os.path gives C:\...: same dir.
+        self.assertEqual(
+            os.path.normcase(os.path.normpath(selector[len("path:"):])),
+            os.path.normcase(os.path.normpath(repo_root)),
+        )
 
     def test_json_array_model_is_normalized(self):
         self.write("spec.md", "do the thing\n")
@@ -638,6 +645,41 @@ class OrchTestCase(unittest.TestCase):
         self.assertIn("--role", proc.stdout)
         self.assertIn("--model", proc.stdout)
         self.assertIn("--effort", proc.stdout)
+
+
+class PortabilityTestCase(unittest.TestCase):
+    """Interpreter and Orca binary resolution must not assume one OS."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(ORCH))
+        import orch  # noqa: E402
+
+        self.orch = orch
+        self.saved = {k: os.environ.get(k) for k in ("ORCH_ORCA_BIN", "ORCA_CLI_COMMAND")}
+
+    def tearDown(self):
+        sys.path.remove(os.path.dirname(ORCH))
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_python_placeholder_runs_with_current_interpreter(self):
+        command = self.orch.expand_check_command('{python} -c "import sys; sys.exit(0)"')
+        self.assertNotIn("{python}", command)
+        self.assertEqual(subprocess.run(command, shell=True).returncode, 0)
+
+    def test_orca_binary_precedence(self):
+        os.environ.pop("ORCH_ORCA_BIN", None)
+        os.environ["ORCA_CLI_COMMAND"] = "orca-from-session"
+        self.assertEqual(self.orch.orca_bin(), "orca-from-session")
+        os.environ["ORCH_ORCA_BIN"] = "override"
+        self.assertEqual(self.orch.orca_bin(), "override")
+
+    def test_python_shim_runs_through_interpreter(self):
+        os.environ["ORCH_ORCA_BIN"] = os.path.join("x", "fake_orca.py")
+        self.assertEqual(self.orch.orca_argv(["status"])[0], sys.executable)
 
 
 if __name__ == "__main__":

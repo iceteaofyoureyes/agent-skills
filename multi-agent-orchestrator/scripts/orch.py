@@ -2,8 +2,11 @@
 """Mechanical dispatch and verification helper for Orca orchestration.
 
 The Lead calls this script; it never calls a model. All Orca invocations add
-``--environment local --json`` and the binary is ``ORCH_ORCA_BIN`` (default
-``orca``). Configuration comes from ``.agents/orchestrator.json``.
+``--environment local --json`` and the binary is ``ORCH_ORCA_BIN``, else
+``ORCA_CLI_COMMAND``, else ``orca``. Configuration comes from
+``.agents/orchestrator.json``; ``{python}`` in a check command becomes the
+interpreter running this script. Run it with ``python3`` (Linux, macOS,
+Docker) or ``py -3`` (Windows).
 
 Quick reference (one example per subcommand, run from the project root;
 ``--config PATH`` and ``--repo DIR`` are global and go before the subcommand)::
@@ -582,11 +585,27 @@ def changed_paths(repo, workspace, dispatch_id=None, base=None, head=None):
 
 
 def orca_bin():
-    return os.environ.get("ORCH_ORCA_BIN", "orca")
+    # ORCH_ORCA_BIN (tests/overrides) > ORCA_CLI_COMMAND (exported by Orca for the
+    # session's own binary) > "orca". On Linux outside Orca terminals a bare
+    # "orca" can be the GNOME screen reader, so prefer what Orca exported.
+    return (
+        os.environ.get("ORCH_ORCA_BIN")
+        or os.environ.get("ORCA_CLI_COMMAND")
+        or "orca"
+    )
+
+
+def orca_argv(args):
+    binary = orca_bin()
+    # A Python shim (e.g. tests/fake_orca.py) is not directly executable on
+    # Windows; run it with the current interpreter on every platform.
+    if binary.lower().endswith(".py"):
+        return [sys.executable, binary] + list(args)
+    return [binary] + list(args)
 
 
 def run_orca(args):
-    argv = [orca_bin()] + list(args)
+    argv = orca_argv(args)
     try:
         return subprocess.run(argv, capture_output=True)
     except OSError as exc:
@@ -1048,8 +1067,18 @@ def parse_allowed_from(path):
     return allowed
 
 
+def expand_check_command(command):
+    # "{python}" is replaced by the interpreter running orch.py, so one config
+    # works with python3 (Linux/Docker) and py -3 (Windows).
+    python = sys.executable
+    if " " in python:
+        python = '"%s"' % python
+    return command.replace("{python}", python)
+
+
 def run_check(name, command, repo, log_path, timeout):
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    command = expand_check_command(command)
     try:
         proc = subprocess.run(
             command,

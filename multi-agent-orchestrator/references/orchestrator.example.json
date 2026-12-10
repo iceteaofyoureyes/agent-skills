@@ -19,7 +19,7 @@
   "isolation": "in-place",
   "workspace_dir": ".orch",
   "checks": {
-    "unit": "python3 -m unittest discover -s tests -q"
+    "unit": "{python} -m unittest discover -s tests -q"
   },
   "check_timeout_sec": 1800,
   "forbidden_paths": [
