@@ -767,8 +767,33 @@ class OrchTestCase(unittest.TestCase):
 
 
 
-def tool_call(tool, **inputs):
-    return {"role": "assistant", "blocks": [{"type": "tool-call", "name": tool, "input": inputs}]}
+def tool_call(tool, state="completed", call_id=None, **inputs):
+    block = {"type": "tool-call", "name": tool, "input": inputs, "state": state}
+    if call_id:
+        block["callId"] = call_id
+    return {"role": "assistant", "blocks": [block]}
+
+
+def tool_result(call_id, is_error):
+    return {"role": "assistant", "blocks": [
+        {"type": "tool-result", "callId": call_id, "isError": is_error, "output": "x"}]}
+
+
+def claude_log(home, repo, marker, entries):
+    """Write one Claude Code session log; entries are (tool, input, is_error)."""
+    enc = re.sub(r"[:\\\\/._]", "-", os.path.realpath(repo))
+    log_dir = os.path.join(home, ".claude", "projects", enc)
+    os.makedirs(log_dir, exist_ok=True)
+    lines = [{"type": "user", "cwd": repo, "message": {"content": marker}}]
+    for index, (tool, inputs, is_error) in enumerate(entries):
+        lines.append({"type": "assistant", "cwd": repo, "message": {"model": "m", "content": [
+            {"type": "tool_use", "id": "t%d" % index, "name": tool, "input": inputs}]}})
+        lines.append({"type": "user", "cwd": repo, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t%d" % index, "is_error": is_error}]}})
+    path = os.path.join(log_dir, "%s.jsonl" % (marker or "nomarker"))
+    with open(path, "w", encoding="utf-8") as handle:
+        for line in lines:
+            handle.write(json.dumps(line) + "\n")
 
 
 class SkillContractTestCase(unittest.TestCase):
@@ -782,6 +807,7 @@ class SkillContractTestCase(unittest.TestCase):
     run_orch = OrchTestCase.run_orch
     calls = OrchTestCase.calls
     dispatch = OrchTestCase.dispatch
+    dispatch_record = OrchTestCase.dispatch_record
 
     def setUp(self):
         OrchTestCase.setUp(self)
@@ -854,7 +880,7 @@ class SkillContractTestCase(unittest.TestCase):
         ])
         proc = self.verify_skills(dispatch_id)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("not loaded in the worker transcript: receiving-code-review", proc.stdout)
+        self.assertIn("not loaded in the complete worker transcript: receiving-code-review", proc.stdout)
 
     def test_clipped_transcript_is_unknown_and_fails(self):
         self.spec("- Required: `systematic-debugging`\n")
@@ -879,25 +905,198 @@ class SkillContractTestCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertRegex(proc.stdout, r"skills\s+\| FAIL")
 
-    def test_clipped_transcript_falls_back_to_harness_log(self):
+    def outside(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def use_agent(self, agent):
+        config = json.loads(json.dumps(BASE_CONFIG))
+        config["roles"]["worker"]["agent"] = agent
+        self.write_config(config)
+        self.commit_all("agent")
+
+    def fake_home(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home, exist_ok=True)
+        self.env["HOME"] = home
+        self.env["USERPROFILE"] = home
+        return home
+
+    def clipped(self):
+        self.transcript([tool_call("read", file_path="fix.py")])
+        self.env["FAKE_ORCA_TRANSCRIPT_LIMITED"] = "1"
+
+    SD_READ = {"file_path": "/h/.claude/skills/systematic-debugging/SKILL.md"}
+
+    def test_clipped_transcript_falls_back_to_bound_harness_log(self):
+        self.use_agent("claude")
         self.spec("- Required: `systematic-debugging`\n")
         _, dispatch_id = self.dispatch()
         self.write("fix.py", "x = 1\n")
-        self.transcript([tool_call("read", file_path="fix.py")])
-        self.env["FAKE_ORCA_TRANSCRIPT_LIMITED"] = "1"
-        home = os.path.join(self.tmp, "home")
-        enc = re.sub(r"[:\\\\/._]", "-", os.path.realpath(self.repo))
-        log_dir = os.path.join(home, ".claude", "projects", enc)
-        os.makedirs(log_dir)
-        line = {"type": "assistant", "cwd": self.repo, "message": {"model": "m", "content": [
-            {"type": "tool_use", "name": "Skill", "input": {"skill": "systematic-debugging"}}]}}
-        with open(os.path.join(log_dir, "s.jsonl"), "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(line) + "\n")
-        self.env["HOME"] = home
-        self.env["USERPROFILE"] = home
+        self.clipped()
+        claude_log(self.fake_home(), self.repo, "task-disp-1", [("Read", self.SD_READ, False)])
         proc = self.verify_skills(dispatch_id)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("systematic-debugging(claude log)", proc.stdout)
+        self.assertIn("systematic-debugging(claude log task-disp-1.jsonl)", proc.stdout)
+
+    def test_unrelated_session_in_same_repo_is_not_evidence(self):
+        self.use_agent("claude")
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        self.clipped()
+        home = self.fake_home()
+        claude_log(home, self.repo, "task-other", [("Read", self.SD_READ, False)])
+        claude_log(home, self.repo, "task-disp-1", [("Read", {"file_path": "fix.py"}, False)])
+        proc = self.verify_skills(dispatch_id)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| UNKNOWN")
+
+    def test_failed_read_in_harness_log_is_not_evidence(self):
+        self.use_agent("claude")
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        self.clipped()
+        claude_log(self.fake_home(), self.repo, "task-disp-1", [("Read", self.SD_READ, True)])
+        proc = self.verify_skills(dispatch_id)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| UNKNOWN")
+
+    def test_other_harness_log_is_not_evidence_for_dsh(self):
+        self.spec("- Required: `systematic-debugging`\n")  # worker agent: dsh
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        self.clipped()
+        claude_log(self.fake_home(), self.repo, "task-disp-1", [("Read", self.SD_READ, False)])
+        proc = self.verify_skills(dispatch_id)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| UNKNOWN")
+        self.assertIn("no readable session log for dsh", proc.stdout)
+
+    def test_contract_is_bound_at_dispatch(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.assertEqual(
+            self.dispatch_record(dispatch_id)["skillContract"],
+            {"required": ["systematic-debugging"], "on_demand": []},
+        )
+        self.write("fix.py", "x = 1\n")
+        self.transcript([tool_call("read", file_path="fix.py")])
+        # No --skills-from: the bound contract is still enforced.
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed", "fix.py", "--check", "ok")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| FAIL.*bound at dispatch")
+        # Editing the spec afterwards cannot weaken it.
+        self.spec("- Required: none\n")
+        proc = self.verify_skills(dispatch_id)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("systematic-debugging", proc.stdout)
+
+    def test_weaker_skills_from_cannot_replace_bound_contract(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        weak = self.outside("weak.md", "## Skill contract\n- Required: none\n")
+        self.transcript([tool_call("skill", name="receiving-code-review")])
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed", "fix.py",
+                             "--skills-from", weak, "--check", "ok")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+
+    def test_fix_round_contract_adds_to_bound_contract(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        fix1 = self.outside("fix1.md", "## Skill contract\n- Required: `receiving-code-review`\n")
+        self.transcript([tool_call("skill", name="receiving-code-review")])
+        args = ("verify", "--dispatch", dispatch_id, "--allowed", "fix.py",
+                "--skills-from", fix1, "--check", "ok")
+        proc = self.run_orch(*args)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)  # bound one missing
+        self.transcript([tool_call("skill", name="receiving-code-review"),
+                         tool_call("skill", name="systematic-debugging")])
+        proc = self.run_orch(*args)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_no_contract_dispatched_has_no_mandatory_gate(self):
+        self.write("spec.md", "# Task 1\n\n## Allowed files\n- `fix.py`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed", "fix.py", "--check", "ok")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| NONE")
+        self.assertFalse([c for c in self.calls() if "worker-read" in c])
+
+    def test_legacy_record_reads_contract_from_spec(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        path = os.path.join(self.repo, ".orch", dispatch_id, "dispatch.json")
+        record = self.dispatch_record(dispatch_id)
+        record.pop("skillContract")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        self.write("fix.py", "x = 1\n")
+        self.transcript([tool_call("skill", name="systematic-debugging")])
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed", "fix.py", "--check", "ok")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("legacy record", proc.stdout)
+
+    def test_only_successful_loads_count(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        path = "C:/u/.agents/skills/systematic-debugging/SKILL.md"
+        cases = [
+            [tool_call("read", state="error", file_path=path)],
+            [tool_call("read", call_id="c1", file_path=path), tool_result("c1", True)],
+            [tool_call("write", file_path=path, content="x")],
+            [tool_call("edit", file_path=path, old_string="a", new_string="b")],
+            [tool_call("bash", command="ls -la %s" % path)],
+            [tool_call("bash", command="echo %s" % path)],
+            [tool_call("bash", command="grep -n Phase %s" % path)],
+            [tool_call("skill", state="error", name="systematic-debugging")],
+            [tool_call("skill", name="magpie-skills")],
+        ]
+        for messages in cases:
+            self.transcript(messages)
+            proc = self.verify_skills(dispatch_id)
+            self.assertEqual(proc.returncode, 1, json.dumps(messages) + proc.stdout)
+        for messages in (
+            [tool_call("bash", command="cat %s" % path)],
+            [tool_call("pwsh", command="Get-Content %s" % path.replace("/", "\\"))],
+            [tool_call("read", call_id="c2", file_path=path), tool_result("c2", False)],
+        ):
+            self.transcript(messages)
+            proc = self.verify_skills(dispatch_id)
+            self.assertEqual(proc.returncode, 0, json.dumps(messages) + proc.stdout)
+
+    def test_unknown_needs_explicit_exception_and_is_never_pass(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        self.clipped()
+        proc = self.verify_skills(dispatch_id)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed-from", "spec.md",
+                             "--check", "ok", "--skill-exception", "DSH log unreadable")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"skills\s+\| EXCEPTION\s+\| UNKNOWN evidence accepted")
+        self.assertNotRegex(proc.stdout, r"skills\s+\| PASS")
+        self.assertIn("result=ACCEPTED_WITH_EXCEPTION(skills)", proc.stdout)
+        with open(os.path.join(self.repo, ".orch", "ledger.md"), encoding="utf-8") as h:
+            self.assertIn("skill exception %s: UNKNOWN evidence accepted by the Lead, not verified: DSH log unreadable" % dispatch_id, h.read())
+
+    def test_exception_cannot_override_fail(self):
+        self.spec("- Required: `systematic-debugging`\n")
+        _, dispatch_id = self.dispatch()
+        self.write("fix.py", "x = 1\n")
+        self.transcript([tool_call("read", file_path="fix.py")])  # complete transcript
+        proc = self.run_orch("verify", "--dispatch", dispatch_id, "--allowed-from", "spec.md",
+                             "--check", "ok", "--skill-exception", "trust me")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("applies only to UNKNOWN", proc.stdout)
 
     def test_missing_transcript_fails_closed(self):
         self.spec("- Required: `systematic-debugging`\n")

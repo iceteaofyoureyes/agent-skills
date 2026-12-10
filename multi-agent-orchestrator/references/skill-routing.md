@@ -78,10 +78,13 @@ Human to assign a skill in Magpie; do not name an unavailable skill.
 
 Skill use the worker reports is **REPORTED**. **VERIFIED** only from the
 runtime record (`verify --skills-from`): a `skill` tool call naming it, or a
-read/shell call that opens `<skill>/SKILL.md` — never written content. Source:
-Orca's transcript (`worker-read`, a recent window only), then the harness's own
-log via `scripts/verify-models.py --skills` (OpenCode, Codex, Claude; DeepSeek
-Harness logs are not readable). Not found in a clipped window → `UNKNOWN`,
-which fails acceptance like `FAIL`; record a ruling if you accept the work on
-other evidence. Loading is not following: judge application from the diff
+read/shell call that opens `<skill>/SKILL.md` — never written content. Only successful
+calls count (Orca marks the call completed / its result is not an error; the
+log's own result record agrees). Sources: Orca's transcript for that dispatch
+(a recent window only), then the dispatched harness's own log for the one
+session carrying the dispatch's Orca task id (`verify-models.py --tool
+--marker`; OpenCode, Codex, Claude — DeepSeek Harness logs are not readable).
+No evidence in a clipped window → `UNKNOWN`, which fails; the only way past it
+is an explicit, logged `--skill-exception`, reported as
+`ACCEPTED_WITH_EXCEPTION`, never PASS. Loading is not following: judge application from the diff
 and report (e.g. a failing test before the fix under TDD).

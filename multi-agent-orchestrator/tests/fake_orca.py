@@ -84,7 +84,11 @@ def main():
         }
         state[dispatch_id] = effective
         save_state(state_path, state)
-        payload = {"dispatchId": dispatch_id, "next": "wait-for-worker"}
+        payload = {
+            "dispatchId": dispatch_id,
+            "taskId": os.environ.get("FAKE_ORCA_TASK_ID", "task-" + dispatch_id),
+            "next": "wait-for-worker",
+        }
         print(json.dumps(payload))
         return 0
 

@@ -967,66 +967,128 @@ def worker_transcript(dispatch_id, max_pages=20):
     return messages, limited
 
 
-# Only inputs that open, run or name something count as evidence; written
-# content (a report quoting a SKILL.md path) never does.
-EVIDENCE_KEYS = (
-    "file_path", "filepath", "path", "paths", "command", "cmd", "args", "argv",
-    "name", "id", "skill",
+# What counts as loading a skill: a successful `skill` tool call naming it,
+# a successful read-tool call on <name>/SKILL.md, or a successful shell call
+# that prints that file. A path inside written content, a failed call, a
+# write/edit, `ls`, `grep` or `echo` of the path never counts.
+SKILL_TOOLS = ("skill",)
+READ_TOOLS = ("read", "read_file", "readfile", "view", "view_file", "open_file", "file_read")
+SHELL_TOOLS = (
+    "shell", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "exec_command",
+    "local_shell", "run_shell_command", "terminal", "shell_command",
+)
+READ_VERBS = re.compile(
+    r"(?:^|[\s;&|(`'\"])(?:cat|type|get-content|gc|sed|head|less|more|bat|nl)(?:\s|$)"
 )
 
 
-def skill_hits(tool, inputs, names):
+def _norm(value):
+    if not isinstance(value, str):
+        value = json.dumps(value)
+    return value.replace("\\\\", "/").replace("\\", "/").lower()
+
+
+def skill_load_hits(tool, inputs, names):
+    """Names this one tool call would load, if the call succeeded."""
     tool = str(tool or "").lower()
+    tool = tool.split("__")[-1]
+    if isinstance(inputs, str):
+        try:
+            inputs = json.loads(inputs)
+        except ValueError:
+            inputs = {"command": inputs}
     if not isinstance(inputs, dict):
         return set()
-    values = [json.dumps(v) if not isinstance(v, str) else v
-              for k, v in inputs.items() if str(k).lower() in EVIDENCE_KEYS]
-    values = [v.replace("\\\\", "/").replace("\\", "/").lower() for v in values]
     hits = set()
     for name in names:
         short = name.lower().split(":")[-1]
-        if tool == "skill" and any(
-            v.strip('"') in (name.lower(), short) or v.strip('"').endswith(":" + short)
-            for v in values
-        ):
-            hits.add(name)
-        elif any(("/%s/skill.md" % short) in v for v in values):
-            hits.add(name)
+        target = "/%s/skill.md" % short
+        if tool in SKILL_TOOLS:
+            values = [_norm(inputs.get(k)).strip('"') for k in ("name", "id", "skill") if k in inputs]
+            if any(v in (name.lower(), short) or v.endswith(":" + short) for v in values):
+                hits.add(name)
+        elif tool in READ_TOOLS:
+            values = [_norm(inputs.get(k)) for k in ("file_path", "filepath", "filePath", "path") if k in inputs]
+            if any(v.rstrip('"').endswith(target) for v in values):
+                hits.add(name)
+        elif tool in SHELL_TOOLS:
+            for key in ("command", "cmd", "args", "argv"):
+                if key not in inputs:
+                    continue
+                command = _norm(inputs[key])
+                if target in command and READ_VERBS.search(command):
+                    hits.add(name)
     return hits
 
 
 def skill_loads(messages, names):
-    """Runtime evidence in Orca's transcript: a skill tool call naming the
-    skill, or a read/shell call that opens <name>/SKILL.md."""
+    """Runtime evidence in Orca's transcript for this dispatch. A call counts
+    only when Orca marks it completed or its result is not an error."""
+    results = {}
+    for message in messages:
+        for block in message.get("blocks") or []:
+            if isinstance(block, dict) and block.get("type") == "tool-result":
+                results[block.get("callId")] = not block.get("isError")
     found = {}
     for message in messages:
         for block in message.get("blocks") or []:
             if not isinstance(block, dict) or block.get("type") != "tool-call":
                 continue
-            for name in skill_hits(block.get("name"), block.get("input"), names):
+            hits = skill_load_hits(block.get("name"), block.get("input"), names)
+            if not hits:
+                continue
+            ok = results.get(block.get("callId"))
+            if ok is None:
+                ok = str(block.get("state") or "").lower() == "completed"
+            elif str(block.get("state") or "").lower() in ("error", "failed"):
+                ok = False
+            if not ok:
+                continue
+            for name in hits:
                 found.setdefault(name, "%s call" % (block.get("name") or "tool"))
     return found
 
 
-def harness_log_loads(root, since, names):
-    """Fallback evidence from the harness's own session logs (complete, unlike
-    Orca's transcript window) via scripts/verify-models.py --skills."""
+# Harnesses whose own session logs verify-models.py can read.
+LOG_HARNESSES = ("opencode", "codex", "claude")
+
+
+def harness_log_loads(root, since, names, agent, marker):
+    """Evidence from the dispatched harness's own log, bound to the one session
+    whose prompt carries this dispatch's Orca task id. Returns (found, why)."""
+    if agent not in LOG_HARNESSES:
+        return {}, "no readable session log for %s" % agent
+    if not marker:
+        return {}, "dispatch has no Orca task id to bind a session log"
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-models.py")
     try:
         proc = subprocess.run(
             [sys.executable, script, "--dir", root, "--since", str(since),
-             "--skills", ",".join(names), "--json"],
+             "--skills", ",".join(names), "--tool", agent, "--marker", marker, "--json"],
             capture_output=True, timeout=300,
         )
         sessions = json.loads(proc.stdout.decode("utf-8", "replace") or "[]")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {}, "harness log unreadable: %s" % exc
+    if not sessions:
+        return {}, "no %s session log carries task %s" % (agent, marker)
+    if len(sessions) > 1:
+        return {}, "%d %s session logs carry task %s; ambiguous" % (len(sessions), agent, marker)
     found = {}
-    for session in sessions:
-        for name, count in (session.get("skills") or {}).items():
-            if count:
-                found.setdefault(name, "%s log" % session.get("tool"))
-    return found
+    for name, count in (sessions[0].get("skills") or {}).items():
+        if count:
+            found[name] = "%s log %s" % (agent, sessions[0].get("session"))
+    return found, ""
+
+
+def recorded_contract(dispatch):
+    """The Skill contract bound at dispatch time, or a legacy fallback."""
+    if "skillContract" in dispatch:
+        return dispatch["skillContract"], "bound at dispatch"
+    spec = dispatch.get("spec")
+    if spec and os.path.isfile(spec):
+        return parse_skill_contract(spec), "legacy record: read from spec at verify time"
+    return None, "no spec recorded"
 
 
 def cmd_skills(args, config):
@@ -1210,6 +1272,8 @@ def cmd_dispatch(args, config):
             "role": args.role,
             "expected": expected,
             "effective": None,
+            "skillContract": contract,
+            "orcaTaskId": find_key(output, "taskId"),
             "receiptError": receipt_error,
             "spec": args.spec_file,
             "task": args.task,
@@ -1224,6 +1288,7 @@ def cmd_dispatch(args, config):
         return EXIT_MISMATCH
 
     effective = effective_from_show(show)
+    task_id = find_key(output, "taskId") or find_key(show, "taskId")
 
     dispatch_dir = os.path.join(workspace, dispatch_id)
     os.makedirs(dispatch_dir, exist_ok=True)
@@ -1237,10 +1302,15 @@ def cmd_dispatch(args, config):
         "effective": effective,
         "spec": args.spec_file,
         "task": args.task,
+        "orcaTaskId": task_id if isinstance(task_id, str) else None,
         "repo": root,
         "started": started,
         "isolation": isolation,
         "base": base_sha,
+        # Bound here so verify cannot drop or weaken it later.
+        "skillContract": contract,
+        "skillContractSha256": sha256_file(args.spec_file)
+        if contract is not None else None,
     }
     write_dispatch_json(dispatch_dir, record)
 
@@ -1621,55 +1691,102 @@ def cmd_verify(args, config):
                 )
             )
 
+    skills_row = None
+    try:
+        bound, bound_how = recorded_contract(dispatch)
+    except OrchError as exc:
+        bound, bound_how = None, None
+        skills_row = ("skills", "FAIL", "recorded spec: %s" % exc)
+    contract = None
+    if bound is not None:
+        contract = {"required": list(bound["required"]), "on_demand": list(bound["on_demand"])}
     for spec in args.skills_from or []:
+        # --skills-from can only add to the bound contract (a fix round's
+        # extra skills); it can never replace or weaken it.
         try:
-            contract = parse_skill_contract(spec)
-            if contract is None:
+            extra = parse_skill_contract(spec)
+            if extra is None:
                 raise OrchError("no 'Skill contract' section in %s" % spec)
         except OrchError as exc:
-            rows.append(("skills", "FAIL", str(exc)))
-            continue
-        wanted = contract["required"] + contract["on_demand"]
-        if not wanted:
-            rows.append(("skills", "PASS", "NONE level: no skills required"))
-            continue
-        try:
-            messages, limited = worker_transcript(dispatch_id)
-        except OrchError as exc:
-            rows.append(("skills", "FAIL", "no runtime evidence: %s" % exc))
-            continue
-        loads = skill_loads(messages, wanted)
-        if limited and any(n not in loads for n in contract["required"]):
-            since = int(dispatch.get("started") or 0)
-            for name, how in harness_log_loads(root, since, wanted).items():
-                loads.setdefault(name, how)
-        absent = [n for n in contract["required"] if n not in loads]
-        used = ", ".join("%s(%s)" % (n, loads[n]) for n in wanted if n in loads) or "none"
-        if absent and limited:
-            # Orca returns a recent window of the transcript; early loads can
-            # fall outside it. Not proof of non-compliance, but not evidence of
-            # compliance either: UNKNOWN fails acceptance like FAIL does.
-            rows.append(
-                (
+            skills_row = ("skills", "FAIL", str(exc))
+            break
+        contract = contract or {"required": [], "on_demand": []}
+        for key in ("required", "on_demand"):
+            contract[key] += [n for n in extra[key] if n not in contract[key]]
+    if skills_row is None and contract is None:
+        skills_row = ("skills", "NONE", "no Skill contract was dispatched (%s)" % bound_how)
+    elif skills_row is None:
+        source = bound_how if bound is not None else "--skills-from only"
+        if bound is not None and args.skills_from:
+            source += " + --skills-from"
+        wanted = contract["required"] + [n for n in contract["on_demand"] if n not in contract["required"]]
+        if not contract["required"]:
+            skills_row = ("skills", "PASS", "NONE level: no skills required (%s)" % source)
+        else:
+            try:
+                messages, limited = worker_transcript(dispatch_id)
+            except OrchError as exc:
+                messages, limited = [], True
+                transcript_error = str(exc)
+            else:
+                transcript_error = ""
+            loads = skill_loads(messages, wanted)
+            log_note = ""
+            if limited and any(n not in loads for n in contract["required"]):
+                agent = (dispatch.get("effective") or {}).get("agent") or dispatch["expected"]["agent"]
+                marker = dispatch.get("orcaTaskId")
+                if not marker:
+                    # Legacy record: ask Orca for this dispatch's own task id.
+                    try:
+                        marker = find_key(worker_show(dispatch_id), "taskId")
+                    except OrchError:
+                        marker = None
+                found, log_note = harness_log_loads(
+                    root, int(dispatch.get("started") or 0), wanted, agent,
+                    marker if isinstance(marker, str) else None,
+                )
+                for name, how in found.items():
+                    loads.setdefault(name, how)
+            absent = [n for n in contract["required"] if n not in loads]
+            used = ", ".join("%s(%s)" % (n, loads[n]) for n in wanted if n in loads) or "none"
+            if absent and limited:
+                # Evidence genuinely unavailable (clipped or unreadable): not
+                # proof of non-compliance, not proof of compliance. UNKNOWN
+                # fails acceptance unless the Lead records --skill-exception.
+                why = transcript_error or "Orca transcript window clipped"
+                skills_row = (
                     "skills",
                     "UNKNOWN",
-                    "required skill(s) not in the visible transcript window "
-                    "(Orca clipped it) nor in a readable harness log: %s; "
-                    "loaded: %s. The worker's account stays REPORTED"
-                    % (", ".join(absent), used),
+                    "required %s: no runtime evidence (%s; %s); loaded: %s; "
+                    "contract %s. The worker's account stays REPORTED"
+                    % (", ".join(absent), why, log_note or "harness log checked", used, source),
                 )
-            )
-        elif absent:
-            rows.append(
-                (
+            elif absent:
+                skills_row = (
                     "skills",
                     "FAIL",
-                    "required skill(s) not loaded in the worker transcript: %s; loaded: %s"
-                    % (", ".join(absent), used),
+                    "required skill(s) not loaded in the complete worker transcript: "
+                    "%s; loaded: %s; contract %s" % (", ".join(absent), used, source),
                 )
+            else:
+                skills_row = ("skills", "PASS", "loaded: %s; contract %s" % (used, source))
+    if args.skill_exception is not None:
+        reason = args.skill_exception.strip()
+        if not reason:
+            rows.append(("skills-exception", "FAIL", "--skill-exception needs a reason"))
+        elif skills_row[1] == "UNKNOWN":
+            skills_row = (
+                "skills",
+                "EXCEPTION",
+                "UNKNOWN evidence accepted by the Lead, not verified: %s | %s"
+                % (reason, skills_row[2]),
             )
         else:
-            rows.append(("skills", "PASS", "loaded: %s" % used))
+            rows.append(
+                ("skills-exception", "FAIL",
+                 "--skill-exception applies only to UNKNOWN evidence (skills is %s)" % skills_row[1])
+            )
+    rows.append(skills_row)
 
     forbidden_matches = []
     for path in changed:
@@ -1733,8 +1850,14 @@ def cmd_verify(args, config):
     skipped = [row for row in rows if row[1] == "NOT_RUN"]
     # NOT_RUN only comes from an explicit --no-* flag; it exits 0 for
     # diagnostic use but is never recorded as a full OK.
+    excepted = [row for row in rows if row[1] == "EXCEPTION"]
     if failed:
         result = "FAIL"
+    elif excepted:
+        # Explicit Lead exception: exit 0, but never reported as OK or PASS.
+        result = "ACCEPTED_WITH_EXCEPTION(%s)" % ",".join(row[0] for row in excepted)
+        if skipped:
+            result += "+PARTIAL(%s)" % ",".join(row[0] for row in skipped)
     elif skipped:
         result = "PARTIAL(%s)" % ",".join(row[0] for row in skipped)
     else:
@@ -1745,6 +1868,8 @@ def cmd_verify(args, config):
         "- %s verify %s gates=%d fail=%d result=%s"
         % (now_iso(), dispatch_id, len(rows), len(failed), result),
     )
+    for row in excepted:
+        append_ledger(workspace, "- %s skill exception %s: %s" % (now_iso(), dispatch_id, row[2]))
     return 0 if not failed else 1
 
 
@@ -1864,7 +1989,12 @@ def build_parser():
         "--skills-from",
         action="append",
         metavar="SPEC.md",
-        help="require runtime evidence that the spec's Required skills were loaded",
+        help="add a fix round's Skill contract to the one bound at dispatch",
+    )
+    verify.add_argument(
+        "--skill-exception",
+        metavar="REASON",
+        help="Lead accepts UNKNOWN skill evidence explicitly (logged; never a PASS)",
     )
     verify.add_argument(
         "--no-scope",
