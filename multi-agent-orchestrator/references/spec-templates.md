@@ -20,6 +20,25 @@ allowed list → Orca `ask` and wait.
 - Interfaces/decisions from earlier tasks the brief cannot know: <none | list>
 - Lead's resolution of ambiguities: <none | list>
 
+## Known evidence and navigation
+- Relevant files/symbols and their responsibilities: <map or brief section>
+- Source identity and confirmed baseline: <commit/local hash, result and raw-log path>
+- Current failure: <test/assertion, evidence path and useful line/section>
+- Acceptance criteria: <exact criteria or authoritative brief section>
+- Reuse this evidence; repeat discovery/checks only for a concrete gap, changed
+  inputs, contradictory evidence or required reproduction. Record that reason.
+
+## Validated command contract
+- Shared build/runtime ownership: <affected outputs and runtime readers, owner, agreed exclusive window or verified authorized isolation; UNKNOWN means no build>
+- Working directory / toolchain: <exact cwd, executable/JDK/runtime versions>
+- Modules/profiles and environment prerequisites: <names and safe provisioning;
+  no secret values; distinguish validated facts from UNKNOWN>
+- Smallest reproducer / debug strategy: <exact command, expected signal,
+  relevant project guide, compiled-artifact freshness requirements if applicable>
+- Broader regression checkpoints: <when and exact covering commands>
+- Final acceptance: <exact command with all required tests and full lifecycle>
+- Logs: <separate raw-log location per run; preserve actual exit code>
+
 ## Workspace
 - Directory: <repo path>. Isolation: <in-place: do NOT commit, stash, reset,
   switch branch or touch files other workers own | worktree: commit on your
@@ -37,8 +56,12 @@ Anything else is read-only.
 - Do not weaken, skip or delete existing tests/assertions to get green.
 
 ## Steps
-1. Implement within the allowed files; focused test while iterating.
-2. Run once at the end: `<exact test command>`.
+1. Follow the skill's execution loop: reuse evidence, batch independent reads
+   and probes, and stop dependent commands when a prerequisite or patch fails.
+   Implement within allowed files; use the smallest focused test while iterating.
+2. Run covering regression at the stated checkpoints and the final acceptance
+   command on the stable result. Inspect exit code and actual test summaries;
+   `BUILD SUCCESS` with ignored failures is not successful verification.
 3. Write the full report to `<report path>`: what changed and why, test
    command + real output summary, deviations, concerns.
 4. Finish with `worker_done` containing only:

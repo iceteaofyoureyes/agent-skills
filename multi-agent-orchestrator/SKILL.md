@@ -87,6 +87,49 @@ fix loop → ledger) is adapted from obra/superpowers
   The spec you dispatch = the worker header from
   `references/spec-templates.md` + "read this brief first: <path>".
 
+### Handoff evidence — pass what is already known
+
+Use the execution template for small tasks too. Give the worker the relevant
+file/symbol map, source identity, confirmed baseline/failure logs and acceptance
+criteria. Include exact **validated** commands: working directory, toolchain,
+modules/profiles, prerequisite environment variable names and safe provisioning,
+smallest reproducer, regression checkpoints and final acceptance command. Link
+project-specific debug guidance when available. Mark missing or untested details
+UNKNOWN; never include credential values or invent a validated command.
+
+The worker reuses this map and evidence. Repeat discovery or a completed check
+only for a concrete gap, changed inputs, contradictory evidence or a required
+reproduction; name that reason briefly in the report.
+
+### Shared build and runtime ownership
+
+Before dispatching or running any build/test that may write shared artifacts,
+Lead identifies the build owner, affected output paths and live runtime readers,
+including transitive modules. Obtain the current owners' agreement on an exclusive
+build window, or verify an already-authorized isolated runtime artifact is independent
+of those outputs. No owner/unknown isolation means wait; do not stop others' services.
+Include the agreed scope and window in the worker handoff. Apply this to direct
+commands, wrappers, IDE builds, debug loops and final verification; process checks or
+helper locks alone do not establish ownership. Follow project-specific guidance.
+
+### Execution loop
+
+- Batch independent source reads/tool operations when supported; use precise
+  CodeGraph queries or native search according to which gives the needed answer
+  most efficiently. Track read ranges and reread unchanged source only for a gap.
+- Read the existing failure log before rerunning. Combine independent diagnostic
+  probes in one iteration; batch related implementation changes when safe.
+- Use a unique patch anchor and check its match before writing. A failed patch
+  or prerequisite stops dependent commands, including the test run.
+- Run the smallest reproducer while debugging and broader regression at useful
+  checkpoints. Reuse compiled artifacts only under the project's validated
+  freshness rules; final acceptance retains its required lifecycle and tests.
+- Keep a separate complete raw log per run and preserve the actual test/build
+  exit code after printing summaries or piping output. Test failures, ignored
+  failures and skipped required tests cannot become PASS via `BUILD SUCCESS`.
+- Use RTK for routine non-critical operations when available; retain unfiltered
+  diagnostic output for tests, builds and failures.
+
 ## 4. Dispatch
 
 ```text
