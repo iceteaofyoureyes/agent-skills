@@ -39,6 +39,17 @@ allowed list → Orca `ask` and wait.
 - Final acceptance: <exact command with all required tests and full lifecycle>
 - Logs: <separate raw-log location per run; preserve actual exit code>
 
+## Skill contract
+- Required: <`skill-name` … | none>
+- On demand: <`skill-name` when <condition>> (omit the line if none)
+- Dependencies: <files or skills it cites that apply here, or "none">
+- Execution: <skill-specific musts, e.g. "failing test before the fix">
+- Load each Required skill before any other work, with your harness's skill
+  mechanism (skill tool, or read its SKILL.md at the path your skill list
+  gives). Do not search the catalog or load unnamed skills. A Required skill
+  you cannot load → stop: STATUS NEEDS_CONTEXT (name/path wrong) or BLOCKED
+  (not installed), naming the skill.
+
 ## Workspace
 - Directory: <repo path>. Isolation: <in-place: do NOT commit, stash, reset,
   switch branch or touch files other workers own | worktree: commit on your
@@ -63,7 +74,10 @@ Anything else is read-only.
    command on the stable result. Inspect exit code and actual test summaries;
    `BUILD SUCCESS` with ignored failures is not successful verification.
 3. Write the full report to `<report path>`: what changed and why, test
-   command + real output summary, deviations, concerns.
+   command + real output summary, deviations, concerns, and a `## Skills`
+   section: each skill loaded (how), what it changed in your approach, any
+   On-demand condition met or not. This is self-reported; the Lead checks
+   the transcript.
 4. Finish with `worker_done` containing only:
 
     STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED
@@ -90,8 +104,17 @@ checkout, reset or delete anything. You may run tests.
 - Review package (commits/files/diff): <package path>
 - Global constraints: <copied verbatim from the plan/spec>
 
+## Skill contract
+- Required: <`code-review` (commit-range dispatches) | `security-and-hardening` … | none>
+- On demand: <`differential-review` when the diff touches auth/input/crypto; `sharp-edges` for public API/config>
+- Dependencies: plugin agents these skills mention are not registered; apply the method inline.
+- Load Required skills first; one you cannot load → report it under
+  CANNOT_VERIFY and do not claim that review axis.
+
 ## Do
-1. Spec compliance: each acceptance criterion and the allowed-file list.
+1. Spec compliance: each acceptance criterion and the allowed-file list,
+   and the worker's Skill contract (`## Skills` in the report is REPORTED;
+   judge application from the diff, e.g. test-first evidence).
 2. Quality: correctness bugs, missing edge cases, weakened tests, security.
 3. Re-run only what the verdict needs: `<command>`; quote the real result.
 
@@ -101,6 +124,7 @@ checkout, reset or delete anything. You may run tests.
     FINDINGS:
     - [critical|important|minor] <file:line> <problem> → <expected fix>
     CANNOT_VERIFY: <none | items the diff cannot show>
+    SKILLS: <loaded skills, or none>
 Only critical/important findings justify CHANGES_REQUESTED. The verdict holds
 only for the exact state in the package.
 ```
@@ -111,6 +135,12 @@ only for the exact state in the package.
 Fix round <1|2> for Task <N>. Fix only these findings; brief, acceptance
 criteria and allowed files are unchanged:
 - <finding, file:line, expected fix>
+
+## Skill contract
+- Required: `receiving-code-review` (verify each finding before changing code;
+  push back with evidence on a wrong one)
+- On demand: `systematic-debugging` when a finding is a bug with unknown cause
+
 Re-run `<covering test command>`, append a fix section to <report path>, and
 report with the same worker_done block.
 ```
