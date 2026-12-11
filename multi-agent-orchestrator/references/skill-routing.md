@@ -32,10 +32,12 @@ the outcome.
 
 ## Routes
 
-The active portable professional skills are available on Claude Code, Codex,
-OpenCode and DeepSeek Harness. Every harness can fill every role. Check actual
-Magpie assignments at dispatch time; Pi and technically native skills retain
-their existing assignments. Availability never implies REQUIRED activation.
+The active portable professional skills are reconciled to local skill-compatible
+harnesses from Magpie's native inventory; see `harness-assignments.json` and
+`../scripts/reconcile-skills.py`. Explicit exclusions remain in force. Skill
+compatibility does not imply Orca orchestration compatibility, MCP access or
+provider authorization. Check actual assignments at dispatch time.
+Availability never implies REQUIRED activation.
 
 | Task | REQUIRED | ON_DEMAND (condition) |
 |---|---|---|

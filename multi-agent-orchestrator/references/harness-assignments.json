@@ -1,6 +1,7 @@
 {
   "version": "1.1",
-  "primary_harnesses": ["claude", "codex", "opencode", "dsh"],
+  "excluded_agents": ["hermes"],
+  "excluded_assignments": {},
   "portable_skills": [
     "ci-cd-and-automation",
     "code-review",

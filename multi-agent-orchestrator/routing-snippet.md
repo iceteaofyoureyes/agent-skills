@@ -1,13 +1,13 @@
 # Global routing snippet
 
-Distribute through Magpie shared instructions to Claude Code, Codex, OpenCode
-and DeepSeek Harness. Keep it short; project rules win.
+Distribute through Magpie shared instructions to the selected compatible coding
+harnesses. Keep it short; project rules win.
 
 ```markdown
 ## Multi-agent orchestration — default for coding work in Orca
 
-Lead, Worker, Reviewer and standalone are task/project roles, available on all
-four primary harnesses. A dispatched role takes precedence over skill availability.
+Lead, Worker, Reviewer and standalone are task/project roles for any compatible
+coding harness. A dispatched role takes precedence over skill availability.
 
 When ALL of these hold, use the `multi-agent-orchestrator` skill without being asked:
 - you run inside Orca (`ORCA_CLI_COMMAND` is set);

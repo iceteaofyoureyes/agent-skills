@@ -15,11 +15,9 @@ description: >-
 # Multi-agent orchestrator (Orca native)
 
 First determine your assigned role from the task/preamble and project config.
-Claude Code, Codex, OpenCode and DeepSeek Harness can each be Lead, Worker,
-Reviewer or a standalone coding agent. Harness, model and quota do not confer
-a role. Skill availability does not activate a workflow.
-The same role boundaries apply to any compatible harness selected by the
-Human and project configuration.
+Any compatible coding harness can be Lead, Worker, Reviewer or a standalone
+coding agent. Harness, model and quota do not confer a role. Skill availability
+does not activate a workflow. The Human and project configuration choose roles.
 
 When acting as **Lead**, you own the Human conversation, analysis, plan,
 specs, rulings, verification and acceptance. Workers own scoped execution;
@@ -67,9 +65,10 @@ fix loop → ledger) is adapted from obra/superpowers
 | Execution worker | `roles.worker` | exploration, implementation, tests, fixes, merges |
 | Reviewer | `roles.reviewer` | read-only review of diff + evidence |
 
-All four primary harnesses are eligible for every role. The Human chooses the
-Lead/standalone session; project config chooses dispatched agents and models.
-Existing provider policy, project constraints and Human Gates still apply.
+The Human chooses the Lead/standalone session; project config chooses dispatched
+agents and models. Skill compatibility is discovered through Magpie independently
+of Orca orchestration compatibility. Existing provider policy, project constraints
+and Human Gates still apply.
 
 - `orch.py dispatch` passes the role's `agent`, `model`, `effort` explicitly
   and then checks the Orca receipt (`launch.effective`). A mismatch exits 3:
