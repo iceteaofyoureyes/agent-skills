@@ -13,6 +13,8 @@ Environment:
 - ``FAKE_ORCA_FAIL_SHOW``: non-empty -> worker-show exits 2 with output.
 - ``FAKE_ORCA_EFFECTIVE_AGENT`` / ``FAKE_ORCA_EFFECTIVE_MODEL`` /
   ``FAKE_ORCA_EFFECTIVE_EFFORT``: override what worker-show reports.
+- ``FAKE_ORCA_TRANSCRIPT``: JSON file with transcript messages for worker-read;
+  unset -> worker-read exits 2.
 """
 
 import json
@@ -82,7 +84,30 @@ def main():
         }
         state[dispatch_id] = effective
         save_state(state_path, state)
-        payload = {"dispatchId": dispatch_id, "next": "wait-for-worker"}
+        payload = {
+            "dispatchId": dispatch_id,
+            "taskId": os.environ.get("FAKE_ORCA_TASK_ID", "task-" + dispatch_id),
+            "next": "wait-for-worker",
+        }
+        print(json.dumps(payload))
+        return 0
+
+    if command == "worker-read":
+        path = os.environ.get("FAKE_ORCA_TRANSCRIPT")
+        if not path:
+            print("fake worker-read failed")
+            return 2
+        with open(path, "r", encoding="utf-8") as handle:
+            messages = json.load(handle)
+        payload = {
+            "result": {
+                "transcript": {
+                    "messages": messages,
+                    "nextCursor": None,
+                    "limited": bool(os.environ.get("FAKE_ORCA_TRANSCRIPT_LIMITED")),
+                }
+            }
+        }
         print(json.dumps(payload))
         return 0
 

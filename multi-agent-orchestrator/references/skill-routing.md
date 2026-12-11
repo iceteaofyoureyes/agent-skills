@@ -1,0 +1,90 @@
+# Skill routing for dispatched work
+
+The Lead picks the **minimum** skills a Worker or Reviewer needs and writes
+them into the spec's Skill contract. Magpie decides what each agent has; check
+it with `orch.py skills --role <role>` (one line per skill, metadata only), not
+by reading SKILL.md files. Never name a skill the target agent lacks:
+`dispatch` refuses it. Adding an assignment is a Magpie change → Human.
+
+## Levels
+
+- **REQUIRED** — the agent loads it before starting and applies it. `verify
+  --skills-from` FAILs without runtime evidence of the load.
+- **ON_DEMAND** — load only when the stated condition occurs (name the
+  condition). No penalty for not loading it.
+- **NONE** — `Required: none`. The spec and the execution loop are enough.
+
+Choose from task facts — is the cause known, does behaviour change, does an
+external API version matter, what is the risk class — never from keywords in
+the request. Trivial or mechanical tasks (rename, config value, doc fix, cause
+and fix already pinned in the brief) are NONE. A skill costs roughly double the
+tokens and time on a small task (pilot, 2026-12-10); spend it where it changes
+the outcome.
+
+## One skill per capability
+
+| Capability | Use in contracts | Do not also name |
+|---|---|---|
+| Debugging | `systematic-debugging` | `diagnosing-bugs` (Lead's own work only) |
+| Test-first | `test-driven-development` | `tdd` (Lead's own work only) |
+| Completion claims | `verification-before-completion` | — (MAO `verify` stays the gate) |
+| Code review | `code-review` (Reviewer) | harness built-in review commands |
+
+## Routes
+
+Availability (Magpie, 2026-12-10): **W** = workers DSH/OpenCode (Pi has the
+debugging/TDD/verification trio only); **L** = Lead/Reviewer Claude, Codex.
+
+| Task | REQUIRED | ON_DEMAND (condition) | Avail. |
+|---|---|---|---|
+| Bug, cause unknown | `systematic-debugging` | `test-driven-development` (writing the regression test) | W, L |
+| Bug, cause and fix given in the brief | none | `verification-before-completion` (claiming a fix) | W, L |
+| Business-logic feature or behaviour change | `test-driven-development` | `property-based-testing` (parser, serializer, numeric invariant — only if the framework is already a project dependency) | W, L |
+| Feature on a version-sensitive framework/API | `source-driven-development` | `test-driven-development` (business logic) | W, L |
+| Framework/API research | `source-driven-development` | — | W, L |
+| Refactoring, behaviour unchanged | `code-simplification` | `codebase-design` (moving a seam/interface) | W, Codex |
+| Architecture / API design | Lead work, not dispatched; Lead may use `codebase-design`, `domain-modeling`, `improve-codebase-architecture` | Worker following a given design: `codebase-design` | L |
+| Review fix round (remediation) | `receiving-code-review` | `systematic-debugging` (finding is a bug with unknown cause) | W, L |
+| Code review (Reviewer), Medium/High risk | `code-review` — give the fixed point (dispatch `base` commit; it diffs `--merge-base`, so in-place uncommitted work is included) and the spec path | `differential-review` (security-sensitive diff), `sharp-edges` (public API/config footguns) | L |
+| Security-sensitive change | Worker: per its task type; Reviewer: `security-and-hardening` | Reviewer: `differential-review`; `supply-chain-risk-auditor` (dependency changes) | L |
+| Performance regression | `systematic-debugging` | Lead: `observability-and-instrumentation` | W, L |
+| Frontend implementation | per task type (TDD for logic) | Lead/Reviewer: `hallmark` (visual design quality) | W; L |
+| Production engineering (CI/CD, release, migration, observability) | Lead/Codex: `ci-cd-and-automation`, `shipping-and-launch`, `deprecation-and-migration`, `observability-and-instrumentation` as the task needs | — | L |
+| Completion verification | `verification-before-completion` for Medium/Large tasks or any "fixed/passing" claim; none for trivial | — | W, L |
+
+Workers have no security, frontend or production-engineering skills. Put the
+concrete requirements in the spec, route the risk to a Reviewer, or ask the
+Human to assign a skill in Magpie; do not name an unavailable skill.
+
+## Dependencies and constraints
+
+- `systematic-debugging` cites `superpowers:test-driven-development` and
+  `superpowers:verification-before-completion` = the library skills of those
+  names. Its helpers (`root-cause-tracing.md`, `defense-in-depth.md`,
+  `condition-based-waiting.md`, `find-polluter.sh`) are in its folder.
+- `test-driven-development` uses its own `writing-good-tests.md`.
+- `property-based-testing` must not add a dependency (spec forbids installs).
+- `source-driven-development` points to `security-and-hardening` (L only).
+- `differential-review` / `sharp-edges` offer `adversarial-modeler` /
+  `sharp-edges-analyzer` plugin agents; they are not registered here — apply
+  the method inline.
+- `code-review` runs two parallel sub-agent reviews; it asks for a missing
+  fixed point or spec, so the Reviewer spec must give both. Without
+  sub-agents, run the two axes in sequence.
+- A skill referring to one not installed: follow the global instructions'
+  mapping; never search for or install it.
+
+## Evidence
+
+Skill use the worker reports is **REPORTED**. **VERIFIED** only from the
+runtime record (`verify --skills-from`): a `skill` tool call naming it, or a
+read/shell call that opens `<skill>/SKILL.md` — never written content. Only successful
+calls count (Orca marks the call completed / its result is not an error; the
+log's own result record agrees). Sources: Orca's transcript for that dispatch
+(a recent window only), then the dispatched harness's own log for the one
+session carrying the dispatch's Orca task id (`verify-models.py --tool
+--marker`; OpenCode, Codex, Claude — DeepSeek Harness logs are not readable).
+No evidence in a clipped window → `UNKNOWN`, which fails; the only way past it
+is an explicit, logged `--skill-exception`, reported as
+`ACCEPTED_WITH_EXCEPTION`, never PASS. Loading is not following: judge application from the diff
+and report (e.g. a failing test before the fix under TDD).

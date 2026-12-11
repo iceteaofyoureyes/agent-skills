@@ -2,8 +2,11 @@
 """Mechanical dispatch and verification helper for Orca orchestration.
 
 The Lead calls this script; it never calls a model. All Orca invocations add
-``--environment local --json`` and the binary is ``ORCH_ORCA_BIN`` (default
-``orca``). Configuration comes from ``.agents/orchestrator.json``.
+``--environment local --json`` and the binary is ``ORCH_ORCA_BIN``, else
+``ORCA_CLI_COMMAND``, else ``orca``. Configuration comes from
+``.agents/orchestrator.json``; ``{python}`` in a check command becomes the
+interpreter running this script. Run it with ``python3`` (Linux, macOS,
+Docker) or ``py -3`` (Windows).
 
 Quick reference (one example per subcommand, run from the project root;
 ``--config PATH`` and ``--repo DIR`` are global and go before the subcommand)::
@@ -12,10 +15,13 @@ Quick reference (one example per subcommand, run from the project root;
     python3 scripts/orch.py dispatch --role worker --spec-file .orch/task1.md
     python3 scripts/orch.py changed --dispatch <dispatch-id>
     python3 scripts/orch.py package --dispatch <dispatch-id> --out review.diff
-    python3 scripts/orch.py verify --dispatch <dispatch-id> --allowed-from <spec.md> --check unit
+    python3 scripts/orch.py skills --role worker --require systematic-debugging
+    python3 scripts/orch.py verify --dispatch <dispatch-id> --allowed-from <spec.md> --skills-from <spec.md> --check unit
 
 ``changed`` and ``package`` also accept a commit range via ``--base`` and
-``--head`` instead of ``--dispatch``.
+``--head`` instead of ``--dispatch``. ``skills`` reads Magpie (``ORCH_MAGPIE_BIN``
+or ``magpie``) for what the role's agent has; ``verify --skills-from`` reads the
+worker transcript through ``orca orchestration worker-read``.
 """
 
 import argparse
@@ -123,6 +129,48 @@ def matches_forbidden(path, pattern):
     if "**" not in pattern:
         return fnmatch.fnmatchcase(os.path.basename(normalized), pattern)
     return False
+
+
+def allowed_glob_regex(pattern):
+    # Path-aware glob for the scope allowlist: "*" and "?" stay inside one
+    # path segment, "**" spans directories ("dir/**" = everything under dir).
+    # Forbidden paths keep the broader fnmatch matching above, which errs on
+    # the side of flagging.
+    out = []
+    i = 0
+    pattern = pattern.replace("\\", "/")
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pattern[i] == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape("["))
+                i += 1
+            else:
+                body = pattern[i + 1 : end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append("[" + body.replace("\\", "\\\\") + "]")
+                i = end + 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def matches_allowed(path, pattern):
+    return bool(allowed_glob_regex(pattern).match(path.replace("\\", "/")))
 
 
 def is_sensitive(path, forbidden_patterns):
@@ -582,11 +630,27 @@ def changed_paths(repo, workspace, dispatch_id=None, base=None, head=None):
 
 
 def orca_bin():
-    return os.environ.get("ORCH_ORCA_BIN", "orca")
+    # ORCH_ORCA_BIN (tests/overrides) > ORCA_CLI_COMMAND (exported by Orca for the
+    # session's own binary) > "orca". On Linux outside Orca terminals a bare
+    # "orca" can be the GNOME screen reader, so prefer what Orca exported.
+    return (
+        os.environ.get("ORCH_ORCA_BIN")
+        or os.environ.get("ORCA_CLI_COMMAND")
+        or "orca"
+    )
+
+
+def orca_argv(args):
+    binary = orca_bin()
+    # A Python shim (e.g. tests/fake_orca.py) is not directly executable on
+    # Windows; run it with the current interpreter on every platform.
+    if binary.lower().endswith(".py"):
+        return [sys.executable, binary] + list(args)
+    return [binary] + list(args)
 
 
 def run_orca(args):
-    argv = [orca_bin()] + list(args)
+    argv = orca_argv(args)
     try:
         return subprocess.run(argv, capture_output=True)
     except OSError as exc:
@@ -692,6 +756,379 @@ def print_orca_failure(proc):
 
 
 # ---------------------------------------------------------------------------
+# Skills: contract in the spec, availability from Magpie, evidence from Orca
+
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9:_.-]*$")
+SKILL_LEVELS = (("required", "REQUIRED"), ("on demand", "ON_DEMAND"), ("on-demand", "ON_DEMAND"))
+
+
+def parse_skill_contract(path):
+    """Return {"required": [...], "on_demand": [...]} or None without a section.
+
+    Section: a heading containing "Skill contract". Bullets starting with
+    "Required:" / "On demand:" name skills in backticks; "Required: none" is
+    the explicit NONE level. Other bullets (dependencies, execution notes,
+    escalation) are for the agent and are not parsed. Fails closed on a
+    Required/On-demand bullet that names nothing and is not "none".
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError as exc:
+        raise OrchError("cannot read spec file %s: %s" % (path, exc))
+    level = None
+    contract = None
+    problems = []
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            depth = len(stripped) - len(stripped.lstrip("#"))
+            if level is None:
+                if "skill contract" in stripped.lower():
+                    level = depth
+                    contract = {"required": [], "on_demand": [], "_required_seen": False}
+                continue
+            if depth <= level:
+                break
+            continue
+        if contract is None or not stripped.startswith(("-", "*", "+")):
+            continue
+        body = stripped[1:].strip()
+        lowered = body.lower()
+        for prefix, kind in SKILL_LEVELS:
+            if lowered.startswith(prefix):
+                break
+        else:
+            continue
+        names = [m.strip() for m in re.findall(r"`([^`]*)`", body)]
+        rest = body[len(prefix):].lstrip(" :").lower()
+        key = "required" if kind == "REQUIRED" else "on_demand"
+        if kind == "REQUIRED":
+            contract["_required_seen"] = True
+        if not names:
+            if rest.startswith("none"):
+                continue
+            problems.append("line %d: %s" % (number, stripped))
+            continue
+        bad = [n for n in names if not SKILL_NAME_RE.match(n)]
+        if bad:
+            problems.append("line %d: invalid skill name(s) %s" % (number, ", ".join(bad)))
+            continue
+        for name in names:
+            if name not in contract[key]:
+                contract[key].append(name)
+    if contract is None:
+        return None
+    if problems:
+        raise OrchError(
+            "malformed Skill contract in %s (name skills in `backticks` or write "
+            "'none'): %s" % (path, "; ".join(problems))
+        )
+    if not contract.pop("_required_seen"):
+        raise OrchError(
+            "Skill contract in %s has no 'Required:' line (use 'Required: none' "
+            "for the NONE level)" % path
+        )
+    return contract
+
+
+def magpie_argv(args):
+    binary = os.environ.get("ORCH_MAGPIE_BIN") or "magpie"
+    if binary.lower().endswith(".py"):
+        return [sys.executable, binary] + list(args)
+    return [binary] + list(args)
+
+
+def run_magpie(args):
+    argv = magpie_argv(args)
+    try:
+        proc = subprocess.run(argv, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OrchError("cannot run magpie (%s): %s" % (argv[0], exc))
+    return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+
+def agent_matches(agent, token):
+    token = token.strip()
+    return token == agent or token.startswith(agent + "#")
+
+
+def magpie_inventory(root):
+    """Skills Magpie gives each agent: {name: set(agents)} plus library dir.
+
+    Global assignments come from `magpie library`; project skills from
+    `magpie library project skills <root>` when the project is registered.
+    Metadata only: no SKILL.md body is read here.
+    """
+    code, text = run_magpie(["library"])
+    if code != 0:
+        raise OrchError("`magpie library` failed (exit %d)" % code)
+    skills = {}
+    library_dir = None
+    section = None
+    for line in text.splitlines():
+        if line and not line.startswith(" "):
+            section = line.strip().lower()
+            continue
+        stripped = line.strip()
+        if stripped.startswith("kept in "):
+            library_dir = stripped[len("kept in "):].split(" \u00b7 ")[0].strip()
+            continue
+        if section != "skills" or " \u2192 " not in stripped:
+            continue
+        name, agents = stripped.split(" \u2192 ", 1)
+        name = name.strip()
+        if not SKILL_NAME_RE.match(name):
+            continue
+        targets = set()
+        if agents.strip() != "no agent":
+            targets = {a.strip() for a in agents.split(",") if a.strip()}
+        skills[name] = {"agents": targets, "source": "library"}
+    if section is None or not skills:
+        raise OrchError("`magpie library` printed no Skills section")
+    code, text = run_magpie(["library", "project", "skills", root])
+    if code == 0:
+        for line in text.splitlines():
+            stripped = line.strip()
+            if " \u2192 " not in stripped:
+                continue
+            name, rest = stripped.split(" \u2192 ", 1)
+            match = re.match(r"^(.+?)\s+(\S*[\\/]\S*)$", rest.strip())
+            agents = match.group(1) if match else rest
+            entry = skills.setdefault(name.strip(), {"agents": set(), "source": "library"})
+            entry.setdefault("project_agents", set()).update(
+                a.strip() for a in agents.split(",") if a.strip()
+            )
+    return skills, library_dir
+
+
+def skill_status(skills, agent, name):
+    entry = skills.get(name)
+    if entry is None:
+        return "NOT_IN_LIBRARY"
+    if any(agent_matches(agent, t) for t in entry["agents"]):
+        return "AVAILABLE"
+    if any(agent_matches(agent, t) for t in entry.get("project_agents", ())):
+        return "AVAILABLE_PROJECT"
+    return "NOT_ASSIGNED"
+
+
+def skill_description(library_dir, name, width=90):
+    # Frontmatter description only; never the skill body.
+    if not library_dir:
+        return ""
+    path = os.path.join(library_dir, "skills", name, "SKILL.md")
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return ""
+    match = re.search(r"^description:\s*(?:>-?\s*\n)?\s*\"?(.+?)\"?\s*$", head, re.M)
+    text = match.group(1).strip() if match else ""
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
+def check_contract_availability(contract, skills, agent):
+    rows = []
+    missing = []
+    for key, level in (("required", "REQUIRED"), ("on_demand", "ON_DEMAND")):
+        for name in contract[key]:
+            status = skill_status(skills, agent, name)
+            rows.append((name, level, status))
+            if not status.startswith("AVAILABLE"):
+                missing.append("%s (%s, %s)" % (name, level, status))
+    return rows, missing
+
+
+def worker_transcript(dispatch_id, max_pages=20):
+    messages = []
+    cursor = None
+    limited = False
+    for _ in range(max_pages):
+        args = [
+            "orchestration", "worker-read", "--environment", "local",
+            "--dispatch", dispatch_id, "--json", "--limit", "500",
+        ]
+        if cursor:
+            args += ["--cursor", cursor]
+        proc = run_orca(args)
+        if proc.returncode != 0:
+            raise OrchError("worker-read failed for dispatch %s" % dispatch_id)
+        payload = parse_json_output(proc, "worker-read")
+        result = payload.get("result", payload) if isinstance(payload, dict) else {}
+        transcript = result.get("transcript") or {}
+        messages.extend(transcript.get("messages") or [])
+        cursor = transcript.get("nextCursor")
+        limited = bool(transcript.get("limited"))
+        if not cursor:
+            break
+    else:
+        limited = True
+    return messages, limited
+
+
+# What counts as loading a skill: a successful `skill` tool call naming it,
+# a successful read-tool call on <name>/SKILL.md, or a successful shell call
+# that prints that file. A path inside written content, a failed call, a
+# write/edit, `ls`, `grep` or `echo` of the path never counts.
+SKILL_TOOLS = ("skill",)
+READ_TOOLS = ("read", "read_file", "readfile", "view", "view_file", "open_file", "file_read")
+SHELL_TOOLS = (
+    "shell", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "exec_command",
+    "local_shell", "run_shell_command", "terminal", "shell_command",
+)
+READ_VERBS = re.compile(
+    r"(?:^|[\s;&|(`'\"])(?:cat|type|get-content|gc|sed|head|less|more|bat|nl)(?:\s|$)"
+)
+
+
+def _norm(value):
+    if not isinstance(value, str):
+        value = json.dumps(value)
+    return value.replace("\\\\", "/").replace("\\", "/").lower()
+
+
+def skill_load_hits(tool, inputs, names):
+    """Names this one tool call would load, if the call succeeded."""
+    tool = str(tool or "").lower()
+    tool = tool.split("__")[-1]
+    if isinstance(inputs, str):
+        try:
+            inputs = json.loads(inputs)
+        except ValueError:
+            inputs = {"command": inputs}
+    if not isinstance(inputs, dict):
+        return set()
+    hits = set()
+    for name in names:
+        short = name.lower().split(":")[-1]
+        target = "/%s/skill.md" % short
+        if tool in SKILL_TOOLS:
+            values = [_norm(inputs.get(k)).strip('"') for k in ("name", "id", "skill") if k in inputs]
+            if any(v in (name.lower(), short) or v.endswith(":" + short) for v in values):
+                hits.add(name)
+        elif tool in READ_TOOLS:
+            values = [_norm(inputs.get(k)) for k in ("file_path", "filepath", "filePath", "path") if k in inputs]
+            if any(v.rstrip('"').endswith(target) for v in values):
+                hits.add(name)
+        elif tool in SHELL_TOOLS:
+            for key in ("command", "cmd", "args", "argv"):
+                if key not in inputs:
+                    continue
+                command = _norm(inputs[key])
+                if target in command and READ_VERBS.search(command):
+                    hits.add(name)
+    return hits
+
+
+def skill_loads(messages, names):
+    """Runtime evidence in Orca's transcript for this dispatch. A call counts
+    only when Orca marks it completed or its result is not an error."""
+    results = {}
+    for message in messages:
+        for block in message.get("blocks") or []:
+            if isinstance(block, dict) and block.get("type") == "tool-result":
+                results[block.get("callId")] = not block.get("isError")
+    found = {}
+    for message in messages:
+        for block in message.get("blocks") or []:
+            if not isinstance(block, dict) or block.get("type") != "tool-call":
+                continue
+            hits = skill_load_hits(block.get("name"), block.get("input"), names)
+            if not hits:
+                continue
+            ok = results.get(block.get("callId"))
+            if ok is None:
+                ok = str(block.get("state") or "").lower() == "completed"
+            elif str(block.get("state") or "").lower() in ("error", "failed"):
+                ok = False
+            if not ok:
+                continue
+            for name in hits:
+                found.setdefault(name, "%s call" % (block.get("name") or "tool"))
+    return found
+
+
+# Harnesses whose own session logs verify-models.py can read.
+LOG_HARNESSES = ("opencode", "codex", "claude")
+
+
+def harness_log_loads(root, since, names, agent, marker):
+    """Evidence from the dispatched harness's own log, bound to the one session
+    whose prompt carries this dispatch's Orca task id. Returns (found, why)."""
+    if agent not in LOG_HARNESSES:
+        return {}, "no readable session log for %s" % agent
+    if not marker:
+        return {}, "dispatch has no Orca task id to bind a session log"
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-models.py")
+    try:
+        proc = subprocess.run(
+            [sys.executable, script, "--dir", root, "--since", str(since),
+             "--skills", ",".join(names), "--tool", agent, "--marker", marker, "--json"],
+            capture_output=True, timeout=300,
+        )
+        sessions = json.loads(proc.stdout.decode("utf-8", "replace") or "[]")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {}, "harness log unreadable: %s" % exc
+    if not sessions:
+        return {}, "no %s session log carries task %s" % (agent, marker)
+    if len(sessions) > 1:
+        return {}, "%d %s session logs carry task %s; ambiguous" % (len(sessions), agent, marker)
+    found = {}
+    for name, count in (sessions[0].get("skills") or {}).items():
+        if count:
+            found[name] = "%s log %s" % (agent, sessions[0].get("session"))
+    return found, ""
+
+
+def recorded_contract(dispatch):
+    """The Skill contract bound at dispatch time, or a legacy fallback."""
+    if "skillContract" in dispatch:
+        return dispatch["skillContract"], "bound at dispatch"
+    spec = dispatch.get("spec")
+    if spec and os.path.isfile(spec):
+        return parse_skill_contract(spec), "legacy record: read from spec at verify time"
+    return None, "no spec recorded"
+
+
+def cmd_skills(args, config):
+    root = repo_root(args.repo)
+    agent = resolve_role(config, args.role, None, None)["agent"]
+    skills, library_dir = magpie_inventory(root)
+    contract = None
+    if args.spec_file:
+        contract = parse_skill_contract(args.spec_file)
+        if contract is None:
+            raise OrchError("no 'Skill contract' section in %s" % args.spec_file)
+    names = {"required": [], "on_demand": []}
+    if contract:
+        names = contract
+    for group in args.require or []:
+        names["required"].extend(n for n in group if n not in names["required"])
+    for group in args.on_demand or []:
+        names["on_demand"].extend(n for n in group if n not in names["on_demand"])
+    if not names["required"] and not names["on_demand"]:
+        # Catalog for this agent: one line per skill, metadata only.
+        available = sorted(
+            n for n in skills if skill_status(skills, agent, n).startswith("AVAILABLE")
+        )
+        for name in available:
+            print("%s | %s" % (name, skill_description(library_dir, name)))
+        print("agent=%s available=%d (Magpie assignment; runtime discovery is "
+              "verified per harness)" % (agent, len(available)))
+        return 0
+    rows, missing = check_contract_availability(names, skills, agent)
+    print_table(
+        [(n, "%s %s" % (lvl, st), skill_description(library_dir, n)) for n, lvl, st in rows]
+    )
+    if missing:
+        print("result=UNAVAILABLE agent=%s: %s" % (agent, "; ".join(missing)))
+        return 1
+    print("result=OK agent=%s" % agent)
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Commands
 
 
@@ -742,6 +1179,23 @@ def append_dispatch_ledger(workspace, dispatch_id, role, expected, check):
 def cmd_dispatch(args, config):
     root = repo_root(args.repo)
     expected = resolve_role(config, args.role, args.model, args.effort)
+    contract = None
+    # A missing spec file is left to Orca's own worker-start validation.
+    if args.spec_file and os.path.isfile(args.spec_file):
+        contract = parse_skill_contract(args.spec_file)
+    if contract and (contract["required"] or contract["on_demand"]):
+        if args.no_skill_check:
+            eprint("warning: skill availability not checked (--no-skill-check)")
+        else:
+            skills, _ = magpie_inventory(root)
+            _, missing = check_contract_availability(contract, skills, expected["agent"])
+            if missing:
+                raise OrchError(
+                    "Skill contract names skills %s lacks: %s. Pick skills the "
+                    "agent has (orch.py skills --role %s) or ask the Human to "
+                    "assign them in Magpie. Nothing was started."
+                    % (expected["agent"], "; ".join(missing), args.role)
+                )
     workspace = ensure_workspace(root, config["workspace_dir"])
     isolation = config["isolation"]
     worktree = args.worktree if args.worktree is not None else "path:%s" % root
@@ -818,6 +1272,8 @@ def cmd_dispatch(args, config):
             "role": args.role,
             "expected": expected,
             "effective": None,
+            "skillContract": contract,
+            "orcaTaskId": find_key(output, "taskId"),
             "receiptError": receipt_error,
             "spec": args.spec_file,
             "task": args.task,
@@ -832,6 +1288,7 @@ def cmd_dispatch(args, config):
         return EXIT_MISMATCH
 
     effective = effective_from_show(show)
+    task_id = find_key(output, "taskId") or find_key(show, "taskId")
 
     dispatch_dir = os.path.join(workspace, dispatch_id)
     os.makedirs(dispatch_dir, exist_ok=True)
@@ -845,10 +1302,15 @@ def cmd_dispatch(args, config):
         "effective": effective,
         "spec": args.spec_file,
         "task": args.task,
+        "orcaTaskId": task_id if isinstance(task_id, str) else None,
         "repo": root,
         "started": started,
         "isolation": isolation,
         "base": base_sha,
+        # Bound here so verify cannot drop or weaken it later.
+        "skillContract": contract,
+        "skillContractSha256": sha256_file(args.spec_file)
+        if contract is not None else None,
     }
     write_dispatch_json(dispatch_dir, record)
 
@@ -1027,7 +1489,8 @@ def parse_allowed_from(path):
         raise OrchError("cannot read spec file %s: %s" % (path, exc))
     heading_level = None
     allowed = []
-    for line in lines:
+    malformed = []
+    for number, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("#"):
             level = len(stripped) - len(stripped.lstrip("#"))
@@ -1041,15 +1504,37 @@ def parse_allowed_from(path):
         if heading_level is None:
             continue
         if stripped.startswith(("-", "*", "+")):
-            for match in re.findall(r"`([^`]+)`", stripped):
-                allowed.append(match.strip())
+            globs = [m.strip() for m in re.findall(r"`([^`]*)`", stripped)]
+            if not globs or not all(globs):
+                malformed.append("line %d: %s" % (number, stripped))
+                continue
+            allowed.extend(globs)
     if heading_level is None:
         raise OrchError("no 'Allowed files' heading found in %s" % path)
+    # Fail closed: a bullet without a backticked glob would otherwise drop out
+    # of the allowlist silently, and an empty allowlist would skip the gate.
+    if malformed:
+        raise OrchError(
+            "malformed 'Allowed files' entries in %s (each bullet needs one or "
+            "more `backticked` paths/globs): %s" % (path, "; ".join(malformed))
+        )
+    if not allowed:
+        raise OrchError("'Allowed files' section in %s lists no paths" % path)
     return allowed
+
+
+def expand_check_command(command):
+    # "{python}" is replaced by the interpreter running orch.py, so one config
+    # works with python3 (Linux/Docker) and py -3 (Windows).
+    python = sys.executable
+    if " " in python:
+        python = '"%s"' % python
+    return command.replace("{python}", python)
 
 
 def run_check(name, command, repo, log_path, timeout):
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    command = expand_check_command(command)
     try:
         proc = subprocess.run(
             command,
@@ -1144,17 +1629,49 @@ def cmd_verify(args, config):
     changed = changed_paths(root, workspace, dispatch_id=dispatch_id)
 
     allowed = []
+    scope_error = None
     for group in args.allowed or []:
-        allowed.extend(group)
+        for pattern in group:
+            if not pattern.strip():
+                scope_error = "empty --allowed glob"
+            allowed.append(pattern)
     for spec in args.allowed_from or []:
-        allowed.extend(parse_allowed_from(spec))
-    if not allowed:
-        rows.append(("scope", "NOT_RUN", "no --allowed or --allowed-from"))
+        try:
+            allowed.extend(parse_allowed_from(spec))
+        except OrchError as exc:
+            scope_error = str(exc)
+    if args.read_only and (allowed or scope_error):
+        rows.append(("scope", "FAIL", "--read-only conflicts with --allowed/--allowed-from"))
+    elif args.read_only:
+        if changed:
+            rows.append(
+                (
+                    "scope",
+                    "FAIL",
+                    "read-only dispatch changed %d path(s): %s"
+                    % (len(changed), ", ".join(changed)),
+                )
+            )
+        else:
+            rows.append(("scope", "PASS", "read-only: no path changed"))
+    elif scope_error:
+        rows.append(("scope", "FAIL", scope_error))
+    elif not allowed and args.no_scope:
+        rows.append(("scope", "NOT_RUN", "skipped by --no-scope"))
+    elif not allowed:
+        rows.append(
+            (
+                "scope",
+                "FAIL",
+                "no --allowed or --allowed-from (scope is mandatory; "
+                "--no-scope skips it explicitly)",
+            )
+        )
     else:
         unmatched = [
             path
             for path in changed
-            if not any(fnmatch.fnmatchcase(path, pattern) for pattern in allowed)
+            if not any(matches_allowed(path, pattern) for pattern in allowed)
         ]
         if unmatched:
             rows.append(
@@ -1173,6 +1690,103 @@ def cmd_verify(args, config):
                     "%d changed path(s) match allowed globs" % len(changed),
                 )
             )
+
+    skills_row = None
+    try:
+        bound, bound_how = recorded_contract(dispatch)
+    except OrchError as exc:
+        bound, bound_how = None, None
+        skills_row = ("skills", "FAIL", "recorded spec: %s" % exc)
+    contract = None
+    if bound is not None:
+        contract = {"required": list(bound["required"]), "on_demand": list(bound["on_demand"])}
+    for spec in args.skills_from or []:
+        # --skills-from can only add to the bound contract (a fix round's
+        # extra skills); it can never replace or weaken it.
+        try:
+            extra = parse_skill_contract(spec)
+            if extra is None:
+                raise OrchError("no 'Skill contract' section in %s" % spec)
+        except OrchError as exc:
+            skills_row = ("skills", "FAIL", str(exc))
+            break
+        contract = contract or {"required": [], "on_demand": []}
+        for key in ("required", "on_demand"):
+            contract[key] += [n for n in extra[key] if n not in contract[key]]
+    if skills_row is None and contract is None:
+        skills_row = ("skills", "NONE", "no Skill contract was dispatched (%s)" % bound_how)
+    elif skills_row is None:
+        source = bound_how if bound is not None else "--skills-from only"
+        if bound is not None and args.skills_from:
+            source += " + --skills-from"
+        wanted = contract["required"] + [n for n in contract["on_demand"] if n not in contract["required"]]
+        if not contract["required"]:
+            skills_row = ("skills", "PASS", "NONE level: no skills required (%s)" % source)
+        else:
+            try:
+                messages, limited = worker_transcript(dispatch_id)
+            except OrchError as exc:
+                messages, limited = [], True
+                transcript_error = str(exc)
+            else:
+                transcript_error = ""
+            loads = skill_loads(messages, wanted)
+            log_note = ""
+            if limited and any(n not in loads for n in contract["required"]):
+                agent = (dispatch.get("effective") or {}).get("agent") or dispatch["expected"]["agent"]
+                marker = dispatch.get("orcaTaskId")
+                if not marker:
+                    # Legacy record: ask Orca for this dispatch's own task id.
+                    try:
+                        marker = find_key(worker_show(dispatch_id), "taskId")
+                    except OrchError:
+                        marker = None
+                found, log_note = harness_log_loads(
+                    root, int(dispatch.get("started") or 0), wanted, agent,
+                    marker if isinstance(marker, str) else None,
+                )
+                for name, how in found.items():
+                    loads.setdefault(name, how)
+            absent = [n for n in contract["required"] if n not in loads]
+            used = ", ".join("%s(%s)" % (n, loads[n]) for n in wanted if n in loads) or "none"
+            if absent and limited:
+                # Evidence genuinely unavailable (clipped or unreadable): not
+                # proof of non-compliance, not proof of compliance. UNKNOWN
+                # fails acceptance unless the Lead records --skill-exception.
+                why = transcript_error or "Orca transcript window clipped"
+                skills_row = (
+                    "skills",
+                    "UNKNOWN",
+                    "required %s: no runtime evidence (%s; %s); loaded: %s; "
+                    "contract %s. The worker's account stays REPORTED"
+                    % (", ".join(absent), why, log_note or "harness log checked", used, source),
+                )
+            elif absent:
+                skills_row = (
+                    "skills",
+                    "FAIL",
+                    "required skill(s) not loaded in the complete worker transcript: "
+                    "%s; loaded: %s; contract %s" % (", ".join(absent), used, source),
+                )
+            else:
+                skills_row = ("skills", "PASS", "loaded: %s; contract %s" % (used, source))
+    if args.skill_exception is not None:
+        reason = args.skill_exception.strip()
+        if not reason:
+            rows.append(("skills-exception", "FAIL", "--skill-exception needs a reason"))
+        elif skills_row[1] == "UNKNOWN":
+            skills_row = (
+                "skills",
+                "EXCEPTION",
+                "UNKNOWN evidence accepted by the Lead, not verified: %s | %s"
+                % (reason, skills_row[2]),
+            )
+        else:
+            rows.append(
+                ("skills-exception", "FAIL",
+                 "--skill-exception applies only to UNKNOWN evidence (skills is %s)" % skills_row[1])
+            )
+    rows.append(skills_row)
 
     forbidden_matches = []
     for path in changed:
@@ -1204,8 +1818,20 @@ def cmd_verify(args, config):
     else:
         check_names = list(config["checks"].keys())
 
-    if not check_names and not requested:
-        rows.append(("check", "NOT_RUN", "no checks configured"))
+    if args.no_checks:
+        if requested:
+            rows.append(("check", "FAIL", "--no-checks conflicts with --check"))
+        else:
+            rows.append(("check", "NOT_RUN", "skipped by --no-checks"))
+    elif not check_names and not requested:
+        rows.append(
+            (
+                "check",
+                "FAIL",
+                "no checks configured (add checks to the config, or pass "
+                "--no-checks to skip explicitly)",
+            )
+        )
     else:
         timeout = config["check_timeout_sec"]
         for name in check_names:
@@ -1220,13 +1846,30 @@ def cmd_verify(args, config):
             )
 
     print_table(rows)
-    failed = [row for row in rows if row[1] == "FAIL"]
-    result = "OK" if not failed else "FAIL"
+    failed = [row for row in rows if row[1] in ("FAIL", "UNKNOWN")]
+    skipped = [row for row in rows if row[1] == "NOT_RUN"]
+    # NOT_RUN only comes from an explicit --no-* flag; it exits 0 for
+    # diagnostic use but is never recorded as a full OK.
+    excepted = [row for row in rows if row[1] == "EXCEPTION"]
+    if failed:
+        result = "FAIL"
+    elif excepted:
+        # Explicit Lead exception: exit 0, but never reported as OK or PASS.
+        result = "ACCEPTED_WITH_EXCEPTION(%s)" % ",".join(row[0] for row in excepted)
+        if skipped:
+            result += "+PARTIAL(%s)" % ",".join(row[0] for row in skipped)
+    elif skipped:
+        result = "PARTIAL(%s)" % ",".join(row[0] for row in skipped)
+    else:
+        result = "OK"
+    print("result=%s" % result)
     append_ledger(
         workspace,
         "- %s verify %s gates=%d fail=%d result=%s"
         % (now_iso(), dispatch_id, len(rows), len(failed), result),
     )
+    for row in excepted:
+        append_ledger(workspace, "- %s skill exception %s: %s" % (now_iso(), dispatch_id, row[2]))
     return 0 if not failed else 1
 
 
@@ -1295,6 +1938,11 @@ def build_parser():
     dispatch.add_argument(
         "--dry-run", action="store_true", help="print argv and create baseline only"
     )
+    dispatch.add_argument(
+        "--no-skill-check",
+        action="store_true",
+        help="diagnostic only: skip the Skill contract availability check",
+    )
 
     changed = sub.add_parser("changed", help="list paths changed since the baseline")
     changed.add_argument("--dispatch", help="dispatch id")
@@ -1306,6 +1954,14 @@ def build_parser():
     package.add_argument("--out", help="output file")
     package.add_argument("--base", help="commit range base")
     package.add_argument("--head", help="commit range head")
+
+    skills = sub.add_parser(
+        "skills", help="skills Magpie gives a role's agent; check a Skill contract"
+    )
+    skills.add_argument("--role", required=True, help="configured role name")
+    skills.add_argument("--spec-file", help="read the Skill contract from this spec")
+    skills.add_argument("--require", action="append", nargs="+", metavar="SKILL")
+    skills.add_argument("--on-demand", action="append", nargs="+", metavar="SKILL")
 
     verify = sub.add_parser("verify", help="run receipt, scope, forbidden and checks")
     verify.add_argument("--dispatch", required=True, help="dispatch id")
@@ -1323,6 +1979,32 @@ def build_parser():
     )
     verify.add_argument(
         "--no-receipt", action="store_true", help="skip the worker-show receipt gate"
+    )
+    verify.add_argument(
+        "--read-only",
+        action="store_true",
+        help="scope for reviewers: PASS only if the dispatch changed no path",
+    )
+    verify.add_argument(
+        "--skills-from",
+        action="append",
+        metavar="SPEC.md",
+        help="add a fix round's Skill contract to the one bound at dispatch",
+    )
+    verify.add_argument(
+        "--skill-exception",
+        metavar="REASON",
+        help="Lead accepts UNKNOWN skill evidence explicitly (logged; never a PASS)",
+    )
+    verify.add_argument(
+        "--no-scope",
+        action="store_true",
+        help="diagnostic only: skip the scope gate when no allowlist is given",
+    )
+    verify.add_argument(
+        "--no-checks",
+        action="store_true",
+        help="diagnostic only: skip configured checks",
     )
     return parser
 
@@ -1351,6 +2033,7 @@ def main(argv=None):
         "changed": cmd_changed,
         "package": cmd_package,
         "verify": cmd_verify,
+        "skills": cmd_skills,
     }
     try:
         return handlers[args.command](args, config)
