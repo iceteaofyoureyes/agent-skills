@@ -18,6 +18,8 @@ First determine your assigned role from the task/preamble and project config.
 Claude Code, Codex, OpenCode and DeepSeek Harness can each be Lead, Worker,
 Reviewer or a standalone coding agent. Harness, model and quota do not confer
 a role. Skill availability does not activate a workflow.
+The same role boundaries apply to any compatible harness selected by the
+Human and project configuration.
 
 When acting as **Lead**, you own the Human conversation, analysis, plan,
 specs, rulings, verification and acceptance. Workers own scoped execution;
