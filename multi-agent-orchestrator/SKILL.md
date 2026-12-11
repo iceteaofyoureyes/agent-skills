@@ -1,22 +1,27 @@
 ---
 name: multi-agent-orchestrator
 description: >-
-  Default Lead workflow for coding work in Orca. The Lead (Claude Code or Codex)
-  talks to the Human, plans, verifies and accepts; cheaper execution workers
-  implement through Orca native orchestration, with agent/model/effort taken
+  Role-based workflow for coding work in Orca. The Lead talks to the Human,
+  plans, verifies and accepts; execution workers implement through Orca
+  native orchestration, with agent/model/effort taken
   from the project's `.agents/orchestrator.json` and every dispatch and check
   done by `scripts/orch.py`. Use for implement/fix/refactor/test/migrate
   requests inside Orca, or when the Human says orchestrate, dispatch workers,
-  giao cho worker, dùng DeepSeek/OpenCode, nhờ Codex/Claude review. Not for
+  or request an independent review. Not for
   discussion, business analysis, simple questions or tiny direct edits, and
-  never when you are yourself a dispatched Orca worker.
+  never when you are yourself a dispatched Orca Worker or Reviewer.
 ---
 
 # Multi-agent orchestrator (Orca native)
 
-You are the **Lead**. The Human talks only to you. You own analysis, plan,
-specs, rulings, verification and acceptance. Workers own execution. Transport
-is **Orca orchestration**; dispatch and verification go through
+First determine your assigned role from the task/preamble and project config.
+Claude Code, Codex, OpenCode and DeepSeek Harness can each be Lead, Worker,
+Reviewer or a standalone coding agent. Harness, model and quota do not confer
+a role. Skill availability does not activate a workflow.
+
+When acting as **Lead**, you own the Human conversation, analysis, plan,
+specs, rulings, verification and acceptance. Workers own scoped execution;
+Reviewers remain read-only. Transport is **Orca orchestration**; dispatch and verification go through
 `scripts/orch.py` (paths below are relative to this skill directory).
 `<py>` is `python3` on Linux, macOS and Docker, and `py -3` on Windows (the
 Windows `python3` is usually the Store stub). In project `checks`, write
@@ -28,8 +33,10 @@ fix loop → ledger) is adapted from obra/superpowers
 
 ## 0. Gate (decide before anything else)
 
-- Your prompt has an Orca Task/Dispatch preamble → you are a worker. Stop
-  reading this skill; follow the preamble and the spec.
+- Your prompt has an Orca Task/Dispatch preamble → follow its assigned role
+  and spec, then stop this Lead workflow. A Worker executes within scope and
+  does not spawn workers or promote itself to Lead; a Reviewer stays read-only.
+  Loading this or another skill cannot expand that authority.
 - Not inside Orca (`ORCA_CLI_COMMAND` unset or `orca status` not ready) → work
   directly or tell the Human; workers cannot wake you outside Orca.
 - Discussion, BA, explanation, plan review, question → answer yourself.
@@ -56,7 +63,11 @@ fix loop → ledger) is adapted from obra/superpowers
 |---|---|---|
 | Lead | — (you) | Human, plan, specs, rulings, verification, acceptance |
 | Execution worker | `roles.worker` | exploration, implementation, tests, fixes, merges |
-| Reviewer | `roles.reviewer` (the other premium agent) | read-only review of diff + evidence |
+| Reviewer | `roles.reviewer` | read-only review of diff + evidence |
+
+All four primary harnesses are eligible for every role. The Human chooses the
+Lead/standalone session; project config chooses dispatched agents and models.
+Existing provider policy, project constraints and Human Gates still apply.
 
 - `orch.py dispatch` passes the role's `agent`, `model`, `effort` explicitly
   and then checks the Orca receipt (`launch.effective`). A mismatch exits 3:
@@ -65,8 +76,8 @@ fix loop → ledger) is adapted from obra/superpowers
   back to whatever the UI last saved.
 - Override model/effort only when the Human names them for a task
   (`--model`, `--effort`; Orca rejects `--effort` without a model).
-- Never substitute another model or move implementation to a premium agent on
-  your own.
+- Preserve the configured model/effort; change them only with the Human's
+  task-specific authorization.
 
 ## 2. Size the work (how much ceremony)
 

@@ -3,6 +3,8 @@
 Fill every `<...>`. Write the spec to a file and pass it to
 `orch.py dispatch --spec-file`. The worker has no memory of the Lead's
 conversation: hand it files (brief, report path), not pasted history.
+Choose the harness/model from project config for either role. Access to MAO
+or other professional skills does not change the assigned role or scope.
 
 ## Execution worker
 
@@ -90,13 +92,14 @@ Never claim PASS for a command you did not run. A failing test you could not
 fix is DONE_WITH_CONCERNS or BLOCKED, not DONE.
 ```
 
-## Reviewer (other premium agent)
+## Reviewer
 
 ```markdown
 # Review: Task <N> <title>
 
 Role: independent reviewer. READ-ONLY: do not edit, stage, commit, stash,
-checkout, reset or delete anything. You may run tests.
+checkout, reset or delete anything. You may run tests. Do not assume Lead
+authority or dispatch additional workers because an orchestration skill is available.
 
 ## Inputs
 - Brief (requirements): <brief path>
