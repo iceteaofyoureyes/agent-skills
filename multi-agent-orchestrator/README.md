@@ -1,17 +1,40 @@
 # multi-agent-orchestrator — hướng dẫn ngắn
 
-Lead (Claude Code hoặc Codex) nói chuyện với bạn, lập plan, nghiệm thu; worker rẻ hơn (ví dụ
-DeepSeek qua `dsh` hoặc OpenCode) viết code qua Orca. Cấu hình theo từng project nằm trong một file
+Claude Code, Codex, OpenCode và DeepSeek Harness đều có thể làm Lead, Worker,
+Reviewer hoặc coding agent độc lập. Vai trò theo task và cấu hình project;
+model/routing mặc định không đổi. Lead lập plan và nghiệm thu, Worker thực thi
+trong phạm vi, Reviewer chỉ đọc. Có skill không có nghĩa là tự kích hoạt nó.
+Cấu hình theo từng project nằm trong một file
 JSON; việc dispatch và kiểm tra do `scripts/orch.py` làm, không gõ tay.
 
 ## Cài đặt (một lần mỗi máy)
 
+Magpie quản lý một bản portable trong Library và phân phối qua Skill Router
+cho các harness có khả năng đọc skill. Không thêm skill manager hoặc folder
+source phụ thuộc máy. Đưa `routing-snippet.md` vào shared instructions khi phù hợp;
+giữ nguyên các skill do Orca quản lý.
+
+V1.1: `references/harness-assignments.json` giữ baseline 39 skill professional
+portable và các ngoại lệ, không có danh sách harness nhận skill. Sau khi onboard
+harness mới, chạy từ thư mục skill:
+
 ```text
-~/.agents/skills/multi-agent-orchestrator/          # copy thư mục này
-~/.claude/skills/multi-agent-orchestrator -> ^      # Claude Code
-~/.codex/skills/multi-agent-orchestrator  -> ^      # Codex
-~/.claude/CLAUDE.md, ~/.codex/AGENTS.md             # dán khối trong routing-snippet.md
+<py> scripts/reconcile-skills.py          # xem thay đổi, không ghi assignment
+<py> scripts/reconcile-skills.py --apply  # hợp nhất assignment qua Magpie
 ```
+
+Lệnh đọc inventory và capability skill từ API native của Magpie, không dùng
+danh sách Orca để quyết định capability skill. Mỗi lần chạy dùng một tiến trình
+`magpie web` local tạm thời rồi đóng; không có daemon, lịch chạy hoặc key gateway
+mới. Giữ assignment có sẵn, bỏ qua agent hidden/remote/unavailable và các ngoại
+lệ trong policy (`excluded_agents`, `excluded_assignments`). Harness mới tương
+thích nhận baseline ở lần chạy tiếp theo, không cần sửa source, policy hay KB.
+Đây là **command-driven reconciliation**, không phải automatic inheritance.
+Nút All của Magpie 0.1.5998 chỉ ghi danh sách agent hiện có.
+
+Giữ 24 skill unassigned,
+`magpie-setup` explicit-only, các flag explicit-only và skill project/native
+khác như cũ. Không tự đổi model, provider, permission hay GitHub Sync.
 
 Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
 

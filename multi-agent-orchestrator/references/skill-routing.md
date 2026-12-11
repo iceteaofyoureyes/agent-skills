@@ -25,36 +25,42 @@ the outcome.
 
 | Capability | Use in contracts | Do not also name |
 |---|---|---|
-| Debugging | `systematic-debugging` | `diagnosing-bugs` (Lead's own work only) |
-| Test-first | `test-driven-development` | `tdd` (Lead's own work only) |
+| Debugging | `systematic-debugging` | `diagnosing-bugs` (alternative method; choose one) |
+| Test-first | `test-driven-development` | `tdd` (alternative method; choose one) |
 | Completion claims | `verification-before-completion` | — (MAO `verify` stays the gate) |
 | Code review | `code-review` (Reviewer) | harness built-in review commands |
 
 ## Routes
 
-Availability (Magpie, 2026-12-10): **W** = workers DSH/OpenCode (Pi has the
-debugging/TDD/verification trio only); **L** = Lead/Reviewer Claude, Codex.
+The active portable professional skills are reconciled to local skill-compatible
+harnesses from Magpie's native inventory; see `harness-assignments.json` and
+`../scripts/reconcile-skills.py`. Explicit exclusions remain in force. Skill
+compatibility does not imply Orca orchestration compatibility, MCP access or
+provider authorization. Check actual assignments at dispatch time.
+Availability never implies REQUIRED activation.
 
-| Task | REQUIRED | ON_DEMAND (condition) | Avail. |
-|---|---|---|---|
-| Bug, cause unknown | `systematic-debugging` | `test-driven-development` (writing the regression test) | W, L |
-| Bug, cause and fix given in the brief | none | `verification-before-completion` (claiming a fix) | W, L |
-| Business-logic feature or behaviour change | `test-driven-development` | `property-based-testing` (parser, serializer, numeric invariant — only if the framework is already a project dependency) | W, L |
-| Feature on a version-sensitive framework/API | `source-driven-development` | `test-driven-development` (business logic) | W, L |
-| Framework/API research | `source-driven-development` | — | W, L |
-| Refactoring, behaviour unchanged | `code-simplification` | `codebase-design` (moving a seam/interface) | W, Codex |
-| Architecture / API design | Lead work, not dispatched; Lead may use `codebase-design`, `domain-modeling`, `improve-codebase-architecture` | Worker following a given design: `codebase-design` | L |
-| Review fix round (remediation) | `receiving-code-review` | `systematic-debugging` (finding is a bug with unknown cause) | W, L |
-| Code review (Reviewer), Medium/High risk | `code-review` — give the fixed point (dispatch `base` commit; it diffs `--merge-base`, so in-place uncommitted work is included) and the spec path | `differential-review` (security-sensitive diff), `sharp-edges` (public API/config footguns) | L |
-| Security-sensitive change | Worker: per its task type; Reviewer: `security-and-hardening` | Reviewer: `differential-review`; `supply-chain-risk-auditor` (dependency changes) | L |
-| Performance regression | `systematic-debugging` | Lead: `observability-and-instrumentation` | W, L |
-| Frontend implementation | per task type (TDD for logic) | Lead/Reviewer: `hallmark` (visual design quality) | W; L |
-| Production engineering (CI/CD, release, migration, observability) | Lead/Codex: `ci-cd-and-automation`, `shipping-and-launch`, `deprecation-and-migration`, `observability-and-instrumentation` as the task needs | — | L |
-| Completion verification | `verification-before-completion` for Medium/Large tasks or any "fixed/passing" claim; none for trivial | — | W, L |
+| Task | REQUIRED | ON_DEMAND (condition) |
+|---|---|---|
+| Bug, cause unknown | `systematic-debugging` | `test-driven-development` (writing the regression test) |
+| Bug, cause and fix given in the brief | none | `verification-before-completion` (claiming a fix) |
+| Business-logic feature or behaviour change | `test-driven-development` | `property-based-testing` (parser, serializer, numeric invariant — only if the framework is already a project dependency) |
+| Feature on a version-sensitive framework/API | `source-driven-development` | `test-driven-development` (business logic) |
+| Framework/API research | `source-driven-development` | — |
+| Refactoring, behaviour unchanged | `code-simplification` | `codebase-design` (moving a seam/interface) |
+| Architecture / API design | `codebase-design` | `domain-modeling` (terminology/domain decisions), `writing-plans` (an agreed design needs a plan); `improve-codebase-architecture` only on explicit Human invocation |
+| Review fix round (remediation) | `receiving-code-review` | `systematic-debugging` (finding is a bug with unknown cause) |
+| Code review (Reviewer), Medium/High risk | `code-review` — give the fixed point (dispatch `base` commit; it diffs `--merge-base`, so in-place uncommitted work is included) and the spec path | `differential-review` (security-sensitive diff), `sharp-edges` (public API/config footguns) |
+| Security-sensitive change | per task type and assigned role; `security-and-hardening` when assessing security | `differential-review` (security-sensitive diff); `supply-chain-risk-auditor` (dependency changes) |
+| Performance regression | `systematic-debugging` | `observability-and-instrumentation` (collecting performance evidence) |
+| Frontend implementation | per task type (TDD for logic) | `hallmark` (visual design quality) |
+| Production engineering (CI/CD, release, migration, observability) | select the relevant `ci-cd-and-automation`, `shipping-and-launch`, `deprecation-and-migration` or `observability-and-instrumentation` | — |
+| Completion verification | `verification-before-completion` for Medium/Large tasks or any "fixed/passing" claim; none for trivial | — |
 
-Workers have no security, frontend or production-engineering skills. Put the
-concrete requirements in the spec, route the risk to a Reviewer, or ask the
-Human to assign a skill in Magpie; do not name an unavailable skill.
+Task scope still controls authority: a Worker may analyse an assigned design
+but cannot change requirements, architecture or acceptance criteria; it does
+not spawn workers. A Reviewer stays read-only. Standalone work follows the
+Human's request and project constraints. Administrative explicit-invocation
+rules, project-specific assignments and provider policies remain in force.
 
 ## Dependencies and constraints
 
@@ -64,7 +70,7 @@ Human to assign a skill in Magpie; do not name an unavailable skill.
   `condition-based-waiting.md`, `find-polluter.sh`) are in its folder.
 - `test-driven-development` uses its own `writing-good-tests.md`.
 - `property-based-testing` must not add a dependency (spec forbids installs).
-- `source-driven-development` points to `security-and-hardening` (L only).
+- `source-driven-development` points to `security-and-hardening` when relevant.
 - `differential-review` / `sharp-edges` offer `adversarial-modeler` /
   `sharp-edges-analyzer` plugin agents; they are not registered here — apply
   the method inline.
@@ -73,6 +79,8 @@ Human to assign a skill in Magpie; do not name an unavailable skill.
   sub-agents, run the two axes in sequence.
 - A skill referring to one not installed: follow the global instructions'
   mapping; never search for or install it.
+- Explicit-invocation-only skills retain that restriction even when assigned
+  to every harness. Name them in a contract only when the Human invoked them.
 
 ## Evidence
 

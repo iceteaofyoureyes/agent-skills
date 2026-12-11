@@ -1,6 +1,9 @@
 # Security: enforced vs prompt-based limits
 
 Status labels: VERIFIED (observed on the author's setup, Orca 1.4.271, 2026-12), INFERRED, PROPOSED.
+The harness/role pairings below are historical observations, not role
+eligibility restrictions. Any primary harness may fill any assigned role;
+this reference does not change its permissions or provider policy.
 
 ## What Orca 1.4.271 can configure
 
@@ -41,7 +44,7 @@ permission flag exists on `worker-start`.
 | Restriction | Enforced by | Strength |
 |---|---|---|
 | Allowed files, no requirement changes, report format | spec only | prompt-based; Lead checks with git afterwards |
-| Reviewer read-only (Claude/Codex under full-access) | spec + Lead post-check HEAD/status | prompt-based |
+| Reviewer read-only (any harness under full-access) | spec + Lead post-check HEAD/status | prompt-based |
 | Separate worktree per writer | Orca/Git | enforced isolation of working copies, not of the filesystem |
 | OpenCode deny rules (`external_directory`, `.env`, `git push`, MCP prefixes) | OpenCode tool layer | enforced for tools; shell commands can still touch paths unless denied by pattern; no OS sandbox |
 | Codex sandbox (`auto`/`ask`) | Codex Linux sandbox | OS-enforced |
@@ -53,7 +56,7 @@ instructions or your own notes; the skill never changes them:
 
 - Permission mode per agent (`full-access` vs `auto`/`ask`) and any backup of
   the previous config.
-- Deny rules for OpenCode-style workers (`external_directory`, `.env`/key
+- Deny rules for OpenCode sessions in any role (`external_directory`, `.env`/key
   reads, `git push`, destructive git, `sudo`, IDE/browser MCP tools).
 - Provider policy per project (`provider_policy` in `.agents/orchestrator.json`).
   Changing a model or provider in Orca never grants a policy.
@@ -63,8 +66,8 @@ instructions or your own notes; the skill never changes them:
 - **Not an OS sandbox.** OpenCode deny rules act on tools and command patterns. Shell can still
   read files outside the worktree (VERIFIED: `wc -l` on a file outside the worktree succeeded while
   the read tool was denied) and can evade patterns (e.g. `cd x && git push`, scripts, aliases).
-- With `full-access` kept, Claude and Codex Lead/reviewer have no sandbox; reviewer
-  read-only is prompt-based plus Lead post-check (HEAD unchanged, `git status` clean).
+- Under `full-access`, a Reviewer role alone creates no sandbox; read-only
+  remains prompt-based plus Lead post-check (HEAD unchanged, `git status` clean).
 - Lead sessions keep the Human's MCP connectors (Chrome on the Human profile, Supabase, IDE).
 - Upstream behind a local model proxy is not observable.
 - OpenCode deny rules live in the shared OpenCode config, so they cover both `opencode` and `opencode2` (same binary, config and session DB; VERIFIED 2026-12-03 on `opencode2`: read outside worktree and `git push` rejected at the tool layer).
