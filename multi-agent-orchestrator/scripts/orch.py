@@ -1148,6 +1148,13 @@ def resolve_role(config, name, model_override, effort_override):
 
 
 def cmd_config(args, config):
+    name = getattr(args, "role", None)
+    if name is not None:
+        if not name.strip():
+            raise ConfigError("unknown role: blank name")
+        selected = resolve_role(config, name, None, None)
+        print(json.dumps(selected, indent=2, sort_keys=True))
+        return 0
     public = {key: value for key, value in config.items() if not key.startswith("_")}
     print(json.dumps(public, indent=2, sort_keys=True))
     return 0
@@ -1920,7 +1927,10 @@ def build_parser():
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("config", help="validate config and print resolved roles")
+    config_cmd = sub.add_parser("config", help="validate config and print resolved roles")
+    config_cmd.add_argument(
+        "--role", help="print only this configured role (agent, model, effort)"
+    )
 
     dispatch = sub.add_parser("dispatch", help="start a worker and record its receipt")
     dispatch.add_argument("--role", required=True, help="configured role name, e.g. worker")
