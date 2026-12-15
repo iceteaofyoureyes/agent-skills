@@ -68,6 +68,12 @@ fully-unassigned và không xóa assignment. GitHub/KB sync đang **HOLD**. Đâ
 candidate trên máy Linux này, đang chờ PR review; các máy khác **UNKNOWN**.
 Commit ứng viên chính xác sẽ được Lead ghi lại bên ngoài sau khi commit.
 
+Acceptance Linux hiện **BLOCKED**: OpenCode V2.5.1 vẫn có native Copies override;
+global Skill Router ON, default Links, shared placement OFF. Skill body load được,
+nhưng Read reference bị `external_directory: deny`. Directory allow cũng ảnh hưởng
+Edit/Shell, nên chưa áp dụng permission exception hay khôi phục Links. Cần Human
+review ngoài phạm vi read-only exception; không dùng project Copies hoặc router mới.
+
 ## Bật cho một project (một lần mỗi project)
 
 1. `orca repo add --path <project>`.
