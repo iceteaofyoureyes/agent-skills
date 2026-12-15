@@ -47,9 +47,9 @@ thêm router thứ hai, wrapper, custom skill hay quy tắc load bắt buộc to
 
 Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
 
-## V1.2 Linux local candidate (chờ PR review)
+## V1.2 baseline đã được Human chấp nhận (PR chờ review)
 
-`references/harness-assignments.json` là policy ứng viên **V1.2**: đúng **43
+`references/harness-assignments.json` là policy **V1.2** đã được chấp nhận: đúng **43
 skill portable**, `version: "1.2"`, `excluded_agents: ["hermes"]`,
 `excluded_assignments: {}`, không có danh sách harness tích cực. Sáu leaf
 import (`product-strategy`, `competitor-analysis`, `opportunity-solution-tree`,
@@ -64,15 +64,36 @@ sẽ cần re-expose skill tùy chọn khi được chọn tường minh.
 Assignment của Magpie là phân phối skill cho harness, không phải kích hoạt
 trong session: có assignment không có nghĩa là REQUIRED. Native reconcile
 (`reconcile-skills.py`) không import skill, không kích hoạt skill
-fully-unassigned và không xóa assignment. GitHub/KB sync đang **HOLD**. Đây là
-candidate trên máy Linux này, đang chờ PR review; các máy khác **UNKNOWN**.
-Commit ứng viên chính xác sẽ được Lead ghi lại bên ngoài sau khi commit.
+fully-unassigned và không xóa assignment. Human cho phép native GitHub Sync chỉ
+Skill Library và skill assignments; provider/model/auth/gateway/MCP/permission và
+các settings khác nằm ngoài phạm vi. Không bật automatic sync hoặc merge PR tự động.
+Commit và kết quả publish chính xác được ghi trong PR; các máy khác **UNKNOWN**.
 
-Acceptance Linux hiện **BLOCKED**: OpenCode V2.5.1 vẫn có native Copies override;
-global Skill Router ON, default Links, shared placement OFF. Skill body load được,
-nhưng Read reference bị `external_directory: deny`. Directory allow cũng ảnh hưởng
-Edit/Shell, nên chưa áp dụng permission exception hay khôi phục Links. Cần Human
-review ngoài phạm vi read-only exception; không dùng project Copies hoặc router mới.
+Runtime acceptance là **PARTIAL, được Human chấp nhận**. Linux giữ native Skill
+Router ON, default Links, shared placement OFF; riêng OpenCode V2.5.1 dùng native
+Copies. Đây là distribution settings local-only, không giả định Sync chuyển chúng.
+**OpenCode Known Limitation:** skill bodies load được, nhưng supporting-reference
+Read vẫn bị permission hiện có chặn. Human chấp nhận và defer giới hạn này; không
+đổi permission hay thử distribution khác. Codex/Pi runtime checks cũng deferred.
+Compatibility improvements được defer riêng; không tuyên bố full runtime acceptance.
+
+### Onboard Windows và máy khác
+
+1. Kiểm tra Magpie version, đúng private native sync destination và snapshot local.
+2. Trong native Sync form, chọn Library/Skills; tắt Providers, Settings, Profiles,
+   Agents' models, MCP, Memory, Usage, Sign-ins và Agents' settings. Preview trước
+   **Save and sync**; chỉ tiếp tục nếu Library chỉ có skill changes đã được duyệt,
+   không có local/remote conflict hay thay đổi instructions/hooks/plugins ngoài scope.
+3. Preview phải là pull baseline đã publish; không dùng full Restore hoặc đẩy local
+   Library cũ đè remote. Giữ nguyên mọi machine-specific settings và automatic sync OFF.
+4. Chạy reconcile dry-run ở trên rồi apply diff baseline 43 trong phạm vi Human cho
+   phép; giữ exceptions, Hermes exclusion và explicit-only flags. Native sync không
+   tự cấp baseline cho một harness vừa onboard.
+5. Kiểm tra router/placement local; dùng native OpenCode Copies chỉ khi runtime local
+   cần. Không giả định Linux override được chuyển sang Windows qua Sync.
+6. Verify 72 entries, exact content/assets/pins, common 43 cho eligible harnesses,
+   discovery, explicit-only/on-demand/NONE và runtime behavior phù hợp. Ghi kết quả
+   PARTIAL/DEFERRED thật; không suy ra acceptance của máy khác từ Linux.
 
 ## Bật cho một project (một lần mỗi project)
 
