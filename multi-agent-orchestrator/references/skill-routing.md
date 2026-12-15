@@ -30,6 +30,13 @@ the outcome.
 | Completion claims | `verification-before-completion` | — (MAO `verify` stays the gate) |
 | Code review | `code-review` (Reviewer) | harness built-in review commands |
 
+`diagnosing-bugs` and `tdd` remain optional alternatives in Library. Optional
+alternatives must be explicitly re-exposed through Magpie before any contract
+requires them; when selected, the Lead assigns/authorizes through Magpie before
+dispatch and names one method per capability. `grill-me` and `grill-with-docs`
+remain unassigned convenience wrappers; the underlying `grilling` and
+`domain-modeling` remain common.
+
 ## Routes
 
 The active portable professional skills are reconciled to local skill-compatible
@@ -55,6 +62,34 @@ Availability never implies REQUIRED activation.
 | Frontend implementation | per task type (TDD for logic) | `hallmark` (visual design quality) |
 | Production engineering (CI/CD, release, migration, observability) | select the relevant `ci-cd-and-automation`, `shipping-and-launch`, `deprecation-and-migration` or `observability-and-instrumentation` | — |
 | Completion verification | `verification-before-completion` for Medium/Large tasks or any "fixed/passing" claim; none for trivial | — |
+
+### Product, research and planning routes
+
+These methods are selected by task facts and the task contract, never by
+keywords; availability never implies REQUIRED activation. Mixed product
+discussions or working Issues never grant BA baseline requirements approval.
+Public web research uses authorized public sources only and cannot include
+private context (roadmap, customer terms or private strategy); date and cite
+claims. Native Orca owns orchestration and native tools; skills never replace
+them.
+
+| Task facts | REQUIRED if this method is selected by the task contract | ON_DEMAND / boundary |
+|---|---|---|
+| Product direction and strategic trade-offs are the deliverable | `product-strategy` | `competitor-analysis` for market evidence; `north-star-metric` for a dedicated metric decision. Do not load all three automatically. |
+| Supplied customer evidence must become an opportunity/experiment map | `opportunity-solution-tree` | `research` only for authorized missing source facts; unknown customer evidence stays UNKNOWN. |
+| A competitive landscape comparison is the deliverable | `competitor-analysis` | Authorized public web sources or supplied evidence; date/cite claims and never search private roadmap/customer terms. |
+| A product investment/prioritization decision needs value, confidence and effort | `prioritization-frameworks` | Engineering supplies effort/feasibility estimates. Optional live-polls/templates are not required and must not trigger installs. |
+| Existing initiatives need an outcome roadmap | `outcome-roadmap` | Use retrieved authorized project strategy; no private strategy in public search queries. Saving a draft does not approve it. |
+| Choosing a customer-value metric is the deliverable | `north-star-metric` | `observability-and-instrumentation` only when implementing approved telemetry, not merely selecting a metric. |
+| Human explicitly invokes conversation-to-working-spec synthesis | `to-spec`, with explicit invocation restriction preserved | Respect project issue publication/label authority; working Issue is not approved BA requirements. |
+| Human explicitly invokes approved ticket breakdown/publication | `to-tickets`, with explicit invocation restriction preserved | Bind exact approved requirements and tracker repository; Human approves breakdown, native tools establish blockers where authorized. |
+| Simple question, mechanical/trivial work, or native Issue read/checkpoint under a sufficient contract | none | Use native tools directly; availability does not require skill activation. |
+
+`systematic-debugging` and `test-driven-development` remain defaults. No skill
+changes roles, approvals, provider policy or project WHAT authority. A
+dispatched Worker never spawns workers; a Reviewer remains read-only even if an
+upstream skill says to delegate. Do not add global instructions to load this
+table or multiple skills for every request.
 
 Task scope still controls authority: a Worker may analyse an assigned design
 but cannot change requirements, architecture or acceptance criteria; it does

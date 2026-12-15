@@ -38,6 +38,27 @@ khác như cũ. Không tự đổi model, provider, permission hay GitHub Sync.
 
 Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
 
+## V1.2 Linux local candidate (chờ PR review)
+
+`references/harness-assignments.json` là policy ứng viên **V1.2**: đúng **43
+skill portable**, `version: "1.2"`, `excluded_agents: ["hermes"]`,
+`excluded_assignments: {}`, không có danh sách harness tích cực. Sáu leaf
+import (`product-strategy`, `competitor-analysis`, `opportunity-solution-tree`,
+`prioritization-frameworks`, `outcome-roadmap`, `north-star-metric`) chia sẻ
+nguồn `phuryn/pm-skills@9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef`;
+`to-spec` và `to-tickets` là hai manual exposure explicit-only; bốn skill
+`diagnosing-bugs`, `tdd`, `grill-me`, `grill-with-docs` vẫn unassigned trong
+Library. Các lựa chọn thay thế chỉ được contract yêu cầu sau khi được re-expose
+tường minh qua Magpie; `implement`, `implement-spec`, `ask-matt` không active
+sẽ cần re-expose skill tùy chọn khi được chọn tường minh.
+
+Assignment của Magpie là phân phối skill cho harness, không phải kích hoạt
+trong session: có assignment không có nghĩa là REQUIRED. Native reconcile
+(`reconcile-skills.py`) không import skill, không kích hoạt skill
+fully-unassigned và không xóa assignment. GitHub/KB sync đang **HOLD**. Đây là
+candidate trên máy Linux này, đang chờ PR review; các máy khác **UNKNOWN**.
+Commit ứng viên chính xác sẽ được Lead ghi lại bên ngoài sau khi commit.
+
 ## Bật cho một project (một lần mỗi project)
 
 1. `orca repo add --path <project>`.
