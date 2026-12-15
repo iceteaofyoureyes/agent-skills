@@ -14,14 +14,19 @@ cho các harness có khả năng đọc skill. Không thêm skill manager hoặc
 source phụ thuộc máy. Đưa `routing-snippet.md` vào shared instructions khi phù hợp;
 giữ nguyên các skill do Orca quản lý.
 
-V1.1: `references/harness-assignments.json` giữ baseline 39 skill professional
-portable và các ngoại lệ, không có danh sách harness nhận skill. Sau khi onboard
+V1.2: `references/harness-assignments.json` giữ baseline **43** skill professional
+portable (V1.2 common; Library tổng **72** skill), các ngoại lệ explicit-only/native
+và loại trừ Hermes, không có danh sách harness nhận skill. Sau khi onboard
 harness mới, chạy từ thư mục skill:
 
 ```text
 <py> scripts/reconcile-skills.py          # xem thay đổi, không ghi assignment
-<py> scripts/reconcile-skills.py --apply  # hợp nhất assignment qua Magpie
+<py> scripts/reconcile-skills.py --apply  # chỉ sau khi diff được Human authorization
 ```
+
+Mọi thay đổi assignment của Magpie — thêm, bỏ, re-expose hay `--apply` — đều cần
+Human authorization. Một thay đổi chính xác đã được Human cho phép có thể tiếp
+tục, nhưng Lead, contract hay bản thân skill không tạo quyền authorization.
 
 Lệnh đọc inventory và capability skill từ API native của Magpie, không dùng
 danh sách Orca để quyết định capability skill. Mỗi lần chạy dùng một tiến trình
@@ -32,11 +37,63 @@ thích nhận baseline ở lần chạy tiếp theo, không cần sửa source, 
 Đây là **command-driven reconciliation**, không phải automatic inheritance.
 Nút All của Magpie 0.1.5998 chỉ ghi danh sách agent hiện có.
 
-Giữ 24 skill unassigned,
-`magpie-setup` explicit-only, các flag explicit-only và skill project/native
-khác như cũ. Không tự đổi model, provider, permission hay GitHub Sync.
+Giữ **26** skill unassigned, `magpie-setup` explicit-only, các flag explicit-only,
+skill native/project khác và loại trừ Hermes như cũ. Không tự đổi model, provider,
+permission hay GitHub Sync.
+
+Session PO/BA độc lập dùng native Magpie skill discovery sẵn có; MAO dành cho
+task contract trong orchestration. Native Magpie Skill Router giữ nguyên — không
+thêm router thứ hai, wrapper, custom skill hay quy tắc load bắt buộc toàn cục.
 
 Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
+
+## V1.2 baseline đã được Human chấp nhận (PR chờ review)
+
+`references/harness-assignments.json` là policy **V1.2** đã được chấp nhận: đúng **43
+skill portable**, `version: "1.2"`, `excluded_agents: ["hermes"]`,
+`excluded_assignments: {}`, không có danh sách harness tích cực. Sáu leaf
+import (`product-strategy`, `competitor-analysis`, `opportunity-solution-tree`,
+`prioritization-frameworks`, `outcome-roadmap`, `north-star-metric`) chia sẻ
+nguồn `phuryn/pm-skills@9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef`;
+`to-spec` và `to-tickets` là hai manual exposure explicit-only; bốn skill
+`diagnosing-bugs`, `tdd`, `grill-me`, `grill-with-docs` vẫn unassigned trong
+Library. Các lựa chọn thay thế chỉ được contract yêu cầu sau khi được re-expose
+tường minh qua Magpie; `implement`, `implement-spec`, `ask-matt` không active
+sẽ cần re-expose skill tùy chọn khi được chọn tường minh.
+
+Assignment của Magpie là phân phối skill cho harness, không phải kích hoạt
+trong session: có assignment không có nghĩa là REQUIRED. Native reconcile
+(`reconcile-skills.py`) không import skill, không kích hoạt skill
+fully-unassigned và không xóa assignment. Human cho phép native GitHub Sync chỉ
+Skill Library và skill assignments; provider/model/auth/gateway/MCP/permission và
+các settings khác nằm ngoài phạm vi. Không bật automatic sync hoặc merge PR tự động.
+Commit và kết quả publish chính xác được ghi trong PR; các máy khác **UNKNOWN**.
+
+Runtime acceptance là **PARTIAL, được Human chấp nhận**. Linux giữ native Skill
+Router ON, default Links, shared placement OFF; riêng OpenCode V2.5.1 dùng native
+Copies. Đây là distribution settings local-only, không giả định Sync chuyển chúng.
+**OpenCode Known Limitation:** skill bodies load được, nhưng supporting-reference
+Read vẫn bị permission hiện có chặn. Human chấp nhận và defer giới hạn này; không
+đổi permission hay thử distribution khác. Codex/Pi runtime checks cũng deferred.
+Compatibility improvements được defer riêng; không tuyên bố full runtime acceptance.
+
+### Onboard Windows và máy khác
+
+1. Kiểm tra Magpie version, đúng private native sync destination và snapshot local.
+2. Trong native Sync form, chọn Library/Skills; tắt Providers, Settings, Profiles,
+   Agents' models, MCP, Memory, Usage, Sign-ins và Agents' settings. Preview trước
+   **Save and sync**; chỉ tiếp tục nếu Library chỉ có skill changes đã được duyệt,
+   không có local/remote conflict hay thay đổi instructions/hooks/plugins ngoài scope.
+3. Preview phải là pull baseline đã publish; không dùng full Restore hoặc đẩy local
+   Library cũ đè remote. Giữ nguyên mọi machine-specific settings và automatic sync OFF.
+4. Chạy reconcile dry-run ở trên rồi apply diff baseline 43 trong phạm vi Human cho
+   phép; giữ exceptions, Hermes exclusion và explicit-only flags. Native sync không
+   tự cấp baseline cho một harness vừa onboard.
+5. Kiểm tra router/placement local; dùng native OpenCode Copies chỉ khi runtime local
+   cần. Không giả định Linux override được chuyển sang Windows qua Sync.
+6. Verify 72 entries, exact content/assets/pins, common 43 cho eligible harnesses,
+   discovery, explicit-only/on-demand/NONE và runtime behavior phù hợp. Ghi kết quả
+   PARTIAL/DEFERRED thật; không suy ra acceptance của máy khác từ Linux.
 
 ## Bật cho một project (một lần mỗi project)
 

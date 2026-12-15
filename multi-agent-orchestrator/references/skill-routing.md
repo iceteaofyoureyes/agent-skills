@@ -1,10 +1,14 @@
 # Skill routing for dispatched work
 
-The Lead picks the **minimum** skills a Worker or Reviewer needs and writes
-them into the spec's Skill contract. Magpie decides what each agent has; check
-it with `orch.py skills --role <role>` (one line per skill, metadata only), not
-by reading SKILL.md files. Never name a skill the target agent lacks:
-`dispatch` refuses it. Adding an assignment is a Magpie change → Human.
+This file covers only minimum **REQUIRED / ON_DEMAND / NONE** skill contracts
+for dispatched Workers and Reviewers. The Lead picks the **minimum** skills a
+Worker or Reviewer needs and writes them into the spec's Skill contract. Magpie
+decides what each agent has; check it with `orch.py skills --role <role>` (one
+line per skill, metadata only), not by reading SKILL.md files. Never name a skill
+the target agent lacks: `dispatch` refuses it. Every Magpie assignment change —
+addition, removal, re-exposure or `--apply` — requires Human authorization; an
+already authorized exact change may proceed, but a Lead, contract or skill
+itself does not grant authorization.
 
 ## Levels
 
@@ -29,6 +33,13 @@ the outcome.
 | Test-first | `test-driven-development` | `tdd` (alternative method; choose one) |
 | Completion claims | `verification-before-completion` | — (MAO `verify` stays the gate) |
 | Code review | `code-review` (Reviewer) | harness built-in review commands |
+
+`diagnosing-bugs` and `tdd` remain optional alternatives in Library. Optional
+alternatives must be explicitly re-exposed through Magpie before any contract
+requires them; when selected, re-exposure/assignment through Magpie requires
+Human authorization before dispatch, and the Lead names one method per
+capability. `grill-me` and `grill-with-docs` remain unassigned convenience
+wrappers; the underlying `grilling` and `domain-modeling` remain common.
 
 ## Routes
 
@@ -55,6 +66,23 @@ Availability never implies REQUIRED activation.
 | Frontend implementation | per task type (TDD for logic) | `hallmark` (visual design quality) |
 | Production engineering (CI/CD, release, migration, observability) | select the relevant `ci-cd-and-automation`, `shipping-and-launch`, `deprecation-and-migration` or `observability-and-instrumentation` | — |
 | Completion verification | `verification-before-completion` for Medium/Large tasks or any "fixed/passing" claim; none for trivial | — |
+
+### Standalone PO/BA and product context
+
+Standalone PO/BA sessions use existing native Magpie skill discovery; MAO is for
+orchestrated task contracts. When an approved dispatch needs product context,
+the Lead selects available skills within the contract, role and approval scope.
+Mixed product discussions or working Issues never grant BA baseline
+requirements approval. Public web research uses authorized public sources only
+and cannot include private context (roadmap, customer terms or private
+strategy); date and cite claims. Native Orca owns orchestration and native
+tools; skills never replace them.
+
+`systematic-debugging` and `test-driven-development` remain defaults. No skill
+changes roles, approvals, provider policy or project WHAT authority. A
+dispatched Worker never spawns workers; a Reviewer remains read-only even if an
+upstream skill says to delegate. Do not add global instructions to load this
+file or multiple skills for every request.
 
 Task scope still controls authority: a Worker may analyse an assigned design
 but cannot change requirements, architecture or acceptance criteria; it does
