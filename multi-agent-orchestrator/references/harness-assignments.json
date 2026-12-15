@@ -1,6 +1,8 @@
 {
   "version": "1.1",
-  "excluded_agents": ["hermes"],
+  "excluded_agents": [
+    "hermes"
+  ],
   "excluded_assignments": {},
   "portable_skills": [
     "ci-cd-and-automation",
@@ -23,6 +25,7 @@
     "multi-agent-orchestrator",
     "observability-and-instrumentation",
     "pr",
+    "product-workspace-management",
     "property-based-testing",
     "prototype",
     "receiving-code-review",
