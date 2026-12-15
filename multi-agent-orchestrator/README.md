@@ -14,14 +14,19 @@ cho các harness có khả năng đọc skill. Không thêm skill manager hoặc
 source phụ thuộc máy. Đưa `routing-snippet.md` vào shared instructions khi phù hợp;
 giữ nguyên các skill do Orca quản lý.
 
-V1.1: `references/harness-assignments.json` giữ baseline 39 skill professional
-portable và các ngoại lệ, không có danh sách harness nhận skill. Sau khi onboard
+V1.2: `references/harness-assignments.json` giữ baseline **43** skill professional
+portable (V1.2 common; Library tổng **72** skill), các ngoại lệ explicit-only/native
+và loại trừ Hermes, không có danh sách harness nhận skill. Sau khi onboard
 harness mới, chạy từ thư mục skill:
 
 ```text
 <py> scripts/reconcile-skills.py          # xem thay đổi, không ghi assignment
-<py> scripts/reconcile-skills.py --apply  # hợp nhất assignment qua Magpie
+<py> scripts/reconcile-skills.py --apply  # chỉ sau khi diff được Human authorization
 ```
+
+Mọi thay đổi assignment của Magpie — thêm, bỏ, re-expose hay `--apply` — đều cần
+Human authorization. Một thay đổi chính xác đã được Human cho phép có thể tiếp
+tục, nhưng Lead, contract hay bản thân skill không tạo quyền authorization.
 
 Lệnh đọc inventory và capability skill từ API native của Magpie, không dùng
 danh sách Orca để quyết định capability skill. Mỗi lần chạy dùng một tiến trình
@@ -32,9 +37,13 @@ thích nhận baseline ở lần chạy tiếp theo, không cần sửa source, 
 Đây là **command-driven reconciliation**, không phải automatic inheritance.
 Nút All của Magpie 0.1.5998 chỉ ghi danh sách agent hiện có.
 
-Giữ 24 skill unassigned,
-`magpie-setup` explicit-only, các flag explicit-only và skill project/native
-khác như cũ. Không tự đổi model, provider, permission hay GitHub Sync.
+Giữ **26** skill unassigned, `magpie-setup` explicit-only, các flag explicit-only,
+skill native/project khác và loại trừ Hermes như cũ. Không tự đổi model, provider,
+permission hay GitHub Sync.
+
+Session PO/BA độc lập dùng native Magpie skill discovery sẵn có; MAO dành cho
+task contract trong orchestration. Native Magpie Skill Router giữ nguyên — không
+thêm router thứ hai, wrapper, custom skill hay quy tắc load bắt buộc toàn cục.
 
 Yêu cầu: Orca có CLI `orca`, Python 3.10+, Git, Bash (cho `task-brief`).
 
