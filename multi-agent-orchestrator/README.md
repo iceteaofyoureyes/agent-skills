@@ -14,8 +14,10 @@ cho các harness có khả năng đọc skill. Không thêm skill manager hoặc
 source phụ thuộc máy. Đưa `routing-snippet.md` vào shared instructions khi phù hợp;
 giữ nguyên các skill do Orca quản lý.
 
-V1.1: `references/harness-assignments.json` giữ baseline 39 skill professional
-portable và các ngoại lệ, không có danh sách harness nhận skill. Sau khi onboard
+`references/harness-assignments.json` giữ baseline skill professional portable
+(39 skill V1.1 và `product-workspace-management`) cùng các ngoại lệ, không có
+danh sách harness nhận skill. Skill PO/BA mới độc lập với MAO và được cài/activate
+qua Magpie trước khi reconcile; xem [hướng dẫn rollout](../product-workspace-management/README.md). Sau khi onboard
 harness mới, chạy từ thư mục skill:
 
 ```text
